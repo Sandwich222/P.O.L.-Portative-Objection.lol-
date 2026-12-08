@@ -627,6 +627,47 @@ async function mergeAssets(type, keepId, removeIds) {
 }
 
 // ---------- Файл проекта: обычный .objection или ZIP «проект с ресурсами» ----------
+// Свои ресурсы, у которых файлы лежат в чужих папках (общие со стандартными или ссылки на сайт,
+// уже скачанные для другого ресурса — urlMap), получают свои копии в своих папках поз.
+// Только по кнопке в библиотеке: при запуске не делается (в 1.1.3 это шло до окна и на большой библиотеке висело).
+async function localizeAssets(types = ['characters', 'backgrounds', 'music', 'sounds', 'textboxes', 'evidence', 'popups']) {
+  const L = lib();
+  let assets = 0; let files = 0;
+  // сколько ресурсов ссылается на каждый файл (один раз на всю библиотеку)
+  const users = new Map();
+  for (const t of S.TYPES) for (const a of L[t] || []) {
+    for (const v of new Set(S.urlRefs(t, a).map(([o, k]) => o[k]).filter((v) => S.isLocal(v)).map((v) => v.toLowerCase()))) users.set(v, (users.get(v) || 0) + 1);
+  }
+  for (const type of types) {
+    for (const a of L[type] || []) {
+      if (a.isPreset) continue;
+      // трогаются только ресурсы со ссылками на сайт (скачанными для другого ресурса) или с файлами, общими с другим ресурсом
+      const refs = S.urlRefs(type, a).map(([o, k]) => o[k]);
+      const needs = refs.some((v) => v && (!S.isLocal(v) ? !!(L.urlMap && L.urlMap[absUrl(v)]) : !/^system\//i.test(v) && (users.get(v.toLowerCase()) || 0) > 1));
+      if (!needs) continue;
+      const initial = refs;
+      let changed = false;
+      for (const [o, k] of S.urlRefs(type, a)) {
+        const v = o[k];
+        if (!v || S.isLocal(v)) continue;
+        const rel = L.urlMap && L.urlMap[absUrl(v)];
+        if (!rel || !fs.existsSync(S.abs(rel))) continue;
+        o[k] = await S.stageBuffer(await fsp.readFile(S.abs(rel)), rel);
+        changed = true;
+      }
+      // файлы, лежащие в папке другого ресурса (общие с ним), копируются в папки этого ресурса
+      const before = S.urlRefs(type, a).map(([o, k]) => o[k]);
+      await S.organizeAsset(type, a);
+      const after = S.urlRefs(type, a).map(([o, k]) => o[k]);
+      const moved = after.filter((v, i) => v !== before[i]).length;
+      files += after.filter((v, i) => v !== initial[i]).length;
+      if (changed || moved) assets++;
+    }
+  }
+  S.saveNow();
+  return { assets, files };
+}
+
 function decodeProjectText(text) {
   const t = String(text || '').trim();
   return JSON.parse(t.startsWith('{') ? t : Buffer.from(t.replace(/\s+/g, ''), 'base64').toString('utf8'));
@@ -640,7 +681,7 @@ async function readProjectFile(p) {
     });
     const name = S.safeName(r.name || path.basename(p, path.extname(p))) + '.objection';
     // путь архива не запоминается как путь проекта — «Сохранить» спросит, куда сохранить .objection
-    return { path: null, name, text: r.text, bundle: { added: r.added, skipped: r.skipped, remapped: r.remapped } };
+    return { path: null, name, text: r.text, bundle: { added: r.added, skipped: r.skipped, remapped: r.remapped, assetsOnly: r.text == null } };
   }
   return { path: p, name: path.basename(p), text: await fsp.readFile(p, 'utf8') };
 }
@@ -1152,6 +1193,24 @@ function registerIpc() {
     return readProjectFile(r.filePaths[0]);
   });
   ipcMain.handle('project:readPath', async (e, p) => readProjectFile(p));
+  // Ресурсы библиотеки в ZIP без проекта (вся библиотека, папка или выбранные)
+  ipcMain.handle('lib:exportZip', async (e, { items, name, includePresets }) => {
+    const r = await dialog.showSaveDialog(win, {
+      title: tx('Ресурсы в ZIP'),
+      defaultPath: path.join(app.getPath('documents'), S.safeName(name || 'resources') + '.zip'),
+      filters: [{ name: tx('Ресурсы (ZIP)'), extensions: ['zip'] }],
+    });
+    if (r.canceled || !r.filePath) return null;
+    return Bundle.exportBundle({ S, L: lib(), project: null, items, name, filePath: r.filePath, includePresets, appVersion: app.getVersion(), localOf: (ref) => lib().urlMap[absUrl(ref)] || null });
+  });
+  ipcMain.handle('lib:localize', async () => localizeAssets());
+  // lib:importZip уже занят (персонажи из ZIP) — второй обработчик с тем же именем не даёт открыться окну
+  ipcMain.handle('lib:importBundle', async () => {
+    const r = await dialog.showOpenDialog(win, { title: tx('Ресурсы из ZIP'), filters: [{ name: tx('Ресурсы или проект с ресурсами (ZIP)'), extensions: ['zip'] }], properties: ['openFile'] });
+    if (r.canceled || !r.filePaths[0]) return null;
+    const res = await Bundle.importBundle({ S, L: lib(), zipPath: r.filePaths[0], tmpDir: path.join(S.st.dir, '.inbox', 'bundle-' + Date.now().toString(36)), folder: '', decode: decodeProjectText, encode: encodeProjectText });
+    return { added: res.added, skipped: res.skipped, hasProject: res.text != null };
+  });
   // Сохранить проект вместе с ресурсами (ZIP) — для переноса на другое устройство
   ipcMain.handle('project:exportBundle', async (e, { text, name, includePresets }) => {
     const r = await dialog.showSaveDialog(win, {

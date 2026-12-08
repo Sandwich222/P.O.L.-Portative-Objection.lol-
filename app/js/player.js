@@ -15,8 +15,11 @@
   const MAX_PAIR = 10;
   const MAX_SLOT = 2 << (MAX_PAIR - 1);
   const ALL_CHARS = (MAX_SLOT << 1) - 2; // все места персонажей
+  const TEXTBOX_BIT = 1 << 20; // фильтр на окно текста (на сайте такого нет; в «всё» по умолчанию не входит)
   // маска «к чему применить фильтр»: старые 63 (фон + 5 мест) и 62 (5 мест) у сайта значат «всё» и «все персонажи»
   const normTarget = (t) => { t = t == null ? 63 : Number(t); if (t === 63) return ALL_CHARS | 1; if (t === 62) return ALL_CHARS; return t; };
+  // «Прозрачное» затемнение: насколько непрозрачен цвет в самой тёмной точке (100 % — как на сайте)
+  const fadeMax = (fade) => { const v = Number(fade && fade.opacity); return Number.isFinite(v) && fade.opacity != null ? Math.max(0, Math.min(100, v)) / 100 : 1; };
   // Режимы наложения (canvas globalCompositeOperation)
   const BLENDS = ['source-over', 'multiply', 'screen', 'overlay', 'darken', 'lighten', 'color-dodge', 'color-burn', 'hard-light', 'soft-light', 'difference', 'exclusion', 'hue', 'saturation', 'color', 'luminosity'];
   const blendOf = (b) => (BLENDS.includes(b) ? b : 'source-over');
@@ -685,7 +688,7 @@
         const bits = Number(fade.characters ?? 2);
         for (let slot = 2; slot <= MAX_SLOT; slot <<= 1) if (bits & slot) st.charAlpha[slot] = fade.type === 'fadeIn' ? 1 : 0;
       } else {
-        st.overlay = { target: fade.target || 'everything', color: fade.color || '#000', a: fade.type === 'fadeOut' ? 1 : 0 };
+        st.overlay = { target: fade.target || 'everything', color: fade.color || '#000', max: fadeMax(fade), a: fade.type === 'fadeOut' ? 1 : 0 };
       }
     }
 
@@ -811,6 +814,13 @@
       // персонаж
       if (!panDone) st.view = st.bgLeft;
       this.settleCharFades(i);
+      // плавная смена фона: прошлый фон гаснет поверх нового
+      const bgFade = Math.max(0, Number(f.bgFadeMs) || 0);
+      if (bgFade > 0 && st.bg && st.bg.img && scene.bg && scene.bg.img && st.bg.img !== scene.bg.img) {
+        const old = { bg: st.bg, k: 1 };
+        st.bgOld = old;
+        this.animate(bgFade, (t) => { old.k = 1 - t; if (t >= 1 && st.bgOld === old) st.bgOld = null; }, s).catch(() => { if (st.bgOld === old) st.bgOld = null; });
+      } else st.bgOld = null;
       st.bg = scene.bg;
       st.chars = scene.chars;
       st.charOpacity = f.charOpacity != null && f.charOpacity !== '' && Number(f.charOpacity) < 100 ? Math.max(0, Number(f.charOpacity)) / 100 : null;
@@ -903,7 +913,7 @@
         return;
       }
       const dur = Math.max(0, Number(fade.duration) || 0);
-      const ov = { target: fade.target || 'everything', color: fade.color || '#000', a: type === 'fadeIn' ? 1 : 0 };
+      const ov = { target: fade.target || 'everything', color: fade.color || '#000', max: fadeMax(fade), a: type === 'fadeIn' ? 1 : 0 };
       st.overlay = ov;
       const from = ov.a; const to = 1 - from;
       this.animate(dur, (t) => { ov.a = from + (to - from) * t; }, s).catch(() => {});
@@ -922,7 +932,7 @@
         return;
       }
       if (dir === 'out' && dur > 0 && fade.target !== 'scene') st.box.visible = false;
-      const ov = { target: fade.target || 'everything', color: fade.color || '#000', a: dir === 'out' ? 0 : 1 };
+      const ov = { target: fade.target || 'everything', color: fade.color || '#000', max: fadeMax(fade), a: dir === 'out' ? 0 : 1 };
       st.overlay = ov;
       await this.animate(dur, (t) => { ov.a = dir === 'out' ? t : 1 - t; }, s);
     }
@@ -1147,7 +1157,7 @@
 
     liveImages() {
       const st = this.state || {};
-      const out = [st.bg?.img, st.bg?.desk, st.popup?.img, st.evidence?.img, st.evidence?.box, st.bubble?.img];
+      const out = [st.bg?.img, st.bg?.desk, st.popup?.img, st.evidence?.img, st.evidence?.box, st.bubble?.img, st.bgOld?.bg?.img, st.bgOld?.bg?.desk];
       for (const c of st.chars || []) out.push(c.idle, c.speak, c.override);
       for (const x of st.presetPopups || []) out.push(x.img);
       return out.filter(Boolean);
@@ -1185,7 +1195,8 @@
       const bid = (b) => { if (!b) return 0; let v = ids.get(b); if (!v) { v = (this.bmpSeq = (this.bmpSeq || 0) + 1); ids.set(b, v); } return v; };
       const p = [this.W, this.H];
       if (st.bg && st.bg.img) p.push('b', bid(st.bg.img.frameAt(now, true)), st.bg.flipped ? 1 : 0, st.bg.desk ? bid(st.bg.desk.frameAt(now, true)) : 0);
-      if (st.overlay) p.push('o', st.overlay.target, st.overlay.color, st.overlay.a.toFixed(3));
+      if (st.bgOld && st.bgOld.k > 0) p.push('bo', st.bgOld.k.toFixed(3), bid(st.bgOld.bg.img.frameAt(now, true)));
+      if (st.overlay) p.push('o', st.overlay.target, st.overlay.color, st.overlay.a.toFixed(3), st.overlay.max ?? 1);
       if (st.bg && st.bg.wide) p.push('v', (Number(st.view) || 0).toFixed(3));
       const talking = now < st.talkingUntil;
       for (const ch of st.chars) {
@@ -1250,7 +1261,7 @@
         if (!o) st.shake = null; else { dx = o.dx; dy = o.dy; }
       }
       const ov = st.overlay && st.overlay.a > 0 ? st.overlay : null;
-      const drawOverlay = (full) => { g.fillStyle = hexA(ov.color, Math.min(1, ov.a)); if (full) g.fillRect(0, 0, W, H); else g.fillRect(-W, -H, W * 3, H * 3); };
+      const drawOverlay = (full) => { g.fillStyle = hexA(ov.color, Math.min(1, ov.a) * (ov.max ?? 1)); if (full) g.fillRect(0, 0, W, H); else g.fillRect(-W, -H, W * 3, H * 3); };
       this.fxNow = now;
       const filter = st.filter && (st.filterK ?? 1) > 0 ? this.cssFilter(st.filter, st.filterK ?? 1) : null;
       // слой сцены с фильтрами: bit — 1 (фон и стол) или место персонажа
@@ -1282,6 +1293,8 @@
       if (st.bg && st.bg.img) {
         layer(1, () => this.drawBgLayer(st.bg.img, st.bg, now));
       }
+      const bgOld = st.bgOld && st.bgOld.k > 0 && st.bgOld.bg.img ? st.bgOld : null;
+      if (bgOld) { g.globalAlpha = bgOld.k; layer(1, () => this.drawBgLayer(bgOld.bg.img, bgOld.bg, now)); g.globalAlpha = 1; }
       if (ov && ov.target === 'background') drawOverlay(false);
       // персонажи
       const talking = now < st.talkingUntil;
@@ -1301,8 +1314,11 @@
       }
       // стол: фильтр фона действует и на него
       if (st.bg && st.bg.desk) {
+        g.globalAlpha = bgOld && !bgOld.bg.desk ? 1 - bgOld.k : 1; // у прошлого фона стола не было — стол проявляется
         layer(1, () => this.drawBgLayer(st.bg.desk, st.bg, now));
+        g.globalAlpha = 1;
       }
+      if (bgOld && bgOld.bg.desk) { g.globalAlpha = bgOld.k; layer(1, () => this.drawBgLayer(bgOld.bg.desk, bgOld.bg, now)); g.globalAlpha = 1; }
       if (ov && ov.target === 'scene') drawOverlay(false);
       g.restore();
 
@@ -1346,7 +1362,7 @@
       };
       drawPopups(false);
       // окно текста
-      if (st.box.visible) this.drawTextbox(now);
+      if (st.box.visible) layer(TEXTBOX_BIT, () => this.drawTextbox(now));
       drawPopups(true);
       if (ov && ov.target !== 'background' && ov.target !== 'scene') drawOverlay(true);
 
@@ -2200,6 +2216,7 @@
       const st = this.state;
       this.settleCharFades(i);
       st.bg = scene.bg;
+      st.bgOld = null;
       st.chars = scene.chars;
       st.charOpacity = f.charOpacity != null && f.charOpacity !== '' && Number(f.charOpacity) < 100 ? Math.max(0, Number(f.charOpacity)) / 100 : null;
       st.frameEvSide = f.evidenceSide === 'left' || f.evidenceSide === 'right' ? f.evidenceSide : null;
@@ -2264,5 +2281,11 @@
 
   Player.instances = new Set();
   window.Player = Player;
-  window.PlayerUtil = { BLENDS, POST_TYPES, effectsOf, aspectOf, computeBackgrounds, sceneCharacters, applyAlias, findPair, POPUPS, MAX_PAIR, ALL_CHARS, normTarget, pairLimit, guessDesign, DESIGN_ASPECTS };
+  // CSS-фильтр слоя для миниатюр (bit: 1 — фон и стол, места персонажей — их биты); sc — масштаб размеров от 720p
+  function layerCss(f, bit, sc = 1) {
+    const css = [];
+    for (const e of effectsOf(f)) { if (!(normTarget(e.target) & bit) || POST_TYPES.includes(e.type)) continue; const c = cssOne(e, 1, sc); if (c) css.push(c); }
+    return css.join(' ');
+  }
+  window.PlayerUtil = { TEXTBOX_BIT, BLENDS, POST_TYPES, effectsOf, layerCss, aspectOf, computeBackgrounds, sceneCharacters, applyAlias, findPair, POPUPS, MAX_PAIR, ALL_CHARS, normTarget, pairLimit, guessDesign, DESIGN_ASPECTS };
 })();

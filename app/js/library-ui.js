@@ -526,9 +526,13 @@
     }
   }
   const fmtDur = (sec) => { if (sec == null) return ''; const m = Math.floor(sec / 60); const ss = Math.round(sec % 60); return m + ':' + String(ss === 60 ? 59 : ss).padStart(2, '0'); };
+  // Все плееры прослушивания (в том числе уже убранные со страницы — они продолжают играть, пока их не остановить)
+  const PLAYERS = new Set();
+  const stopPlayers = (except) => { for (const el of PLAYERS) if (el !== except) { try { el.pause(); } catch (e) { /* */ } } };
   // Простой плеер: кнопка, ползунок перемотки и время
   function audioPlayer(url, volume) {
     const el = new Audio(Lib.url(url));
+    PLAYERS.add(el);
     el.preload = 'metadata';
     el.volume = Math.max(0, Math.min(1, (volume ?? 100) / 100));
     el.className = 'oo-player';
@@ -538,7 +542,7 @@
     const upd = () => { time.textContent = fmtDur(el.currentTime) + ' / ' + (Number.isFinite(el.duration) ? fmtDur(el.duration) : '…'); if (!bar._drag && el.duration) bar.value = Math.round((el.currentTime / el.duration) * 1000); };
     el.addEventListener('timeupdate', upd); el.addEventListener('loadedmetadata', upd);
     el.addEventListener('play', () => { btn.textContent = '⏸'; }); el.addEventListener('pause', () => { btn.textContent = '▶'; }); el.addEventListener('ended', () => { btn.textContent = '▶'; });
-    btn.onclick = () => { document.querySelectorAll('.audio-player').forEach((p) => p !== wrap && p._audio && p._audio.pause()); if (el.paused) el.play().catch(() => {}); else el.pause(); };
+    btn.onclick = () => { stopPlayers(el); if (el.paused) el.play().catch(() => {}); else el.pause(); };
     bar.addEventListener('input', () => { bar._drag = true; if (el.duration) { el.currentTime = (bar.value / 1000) * el.duration; upd(); } });
     bar.addEventListener('change', () => { bar._drag = false; });
     const wrap = h('div', { class: 'audio-player picker-line', style: { alignItems: 'center' } }, btn, bar, time);
@@ -853,9 +857,22 @@
       if (r) { renderFolders(); renderList(); }
     } }, tx('🔑 По коду доступа…'));
     const moreBtn = h('button', { class: 'btn small', onclick: (e) => menu(e.currentTarget, [
+      window.api.lib.exportZip ? { label: tx('📦 Сохранить ресурсы в ZIP (вся библиотека, вкладка, папка)…'), fn: () => exportZip(null) } : null,
+      window.api.lib.importBundle ? { label: tx('📥 Добавить ресурсы из ZIP…'), fn: () => importBundleZip() } : null,
       { label: tx('📥 Импорт пакета ресурса (.oopack)…'), fn: () => packBtn.click() },
       tab !== 'textboxes' && tab !== 'evidence' && tab !== 'popups' ? { label: tx('⬇ Стандартные с objection.lol…'), fn: () => presetBtn.click() } : null,
       { label: tx('🧹 Найти дубликаты…'), fn: () => dupBtn.click() },
+      window.api.lib.localize ? { label: tx('🗂 Разложить файлы своих ресурсов по их папкам (спрайты в папки поз)'), fn: async () => {
+        const ok = await confirmDialog(tx('У своих персонажей часть спрайтов может лежать в папке другого персонажа — например, если спрайт взят со стандартного персонажа objection.lol. Тогда в папках поз на диске видны только звуки. Копии таких файлов будут положены в папки самих ресурсов (займёт немного больше места).'), { ok: tx('Разложить') });
+        if (!ok) return;
+        const busy = modal({ title: tx('Раскладка файлов'), body: [h('p', null, tx('Копирование файлов в папки своих ресурсов… На большой библиотеке это может занять несколько минут.'))], foot: [], closable: false });
+        let r;
+        try { r = await window.api.lib.localize(); } catch (e) { busy.close(); toast(tx('Не удалось разложить файлы: ') + e.message, 8000); return; }
+        busy.close();
+        await Lib.load();
+        toast(r.files ? tx`Готово: файлов — ${r.files}, ресурсов — ${r.assets}` : tx('Всё уже лежит в папках своих ресурсов'), 6000);
+        renderList(); if (draft) { draft = JSON.parse(JSON.stringify(getFor(tab, draft.id) || draft)); renderEditor(); }
+      } } : null,
       { label: tx('🩺 Проверить библиотеку (убрать ресурсы без файлов)'), fn: async () => {
         const r = await window.api.lib.checkFiles();
         await Lib.load();
@@ -877,6 +894,57 @@
     } }, tx('⬇ С objection.lol по ID…'));
     function isUserFolder(f) { return f && f !== STD && f !== CUSTOMS && !String(f).startsWith(TAG); }
 
+    // ---------- Ресурсы в ZIP: для переноса на другое устройство (телефон, другой ПК) или другу ----------
+    // ids — выбранные ресурсы текущей вкладки; null — выбор: вся библиотека, эта вкладка или папка
+    async function exportZip(ids) {
+      const custom = (a) => !a.isPreset && !SYSTEM.textboxes.includes(a);
+      const scopes = [];
+      if (ids) scopes.push(['sel', tx`Выбранные ресурсы (${ids.length})`]);
+      else {
+        scopes.push(['all', tx('Вся библиотека (все вкладки)')]);
+        scopes.push(['tab', tx`Только вкладка «${TABS.find((t) => t.type === tab).label}»`]);
+        if (isUserFolder(curFolder)) { scopes.push(['folder', tx`Папка «${curFolder}» (в этой вкладке)`]); scopes.push(['folderAll', tx`Папка «${curFolder}» во всех вкладках`]); }
+      }
+      const sel = h('select', { class: 'input' }, scopes.map(([v, l]) => h('option', { value: v }, l)));
+      if (isUserFolder(curFolder) && !ids) sel.value = 'folder';
+      const pre = h('input', { type: 'checkbox', checked: localStorage.getItem('oo.zip.presets') === '1' });
+      const ok = await confirmDialog([
+        h('p', { style: { lineHeight: 1.5 } }, tx('Ресурсы сохраняются одним ZIP-файлом вместе с картинками, звуками и шрифтами — его можно переслать (например, в Telegram) и открыть на другом устройстве: «Ещё → Добавить ресурсы из ZIP» или «Файл → Открыть…». Папки ресурсов сохраняются. Флешка тоже подойдёт: в отличие от копирования папки библиотеки, имена файлов не ломаются.')),
+        h('div', { class: 'field' }, h('label', null, tx('Что сохранить')), sel),
+        h('label', { class: 'chk' }, pre, tx('Включить стандартные ресурсы objection.lol (обычно не нужно: на другом устройстве их можно скачать кнопкой «Стандартные»)')),
+      ], { ok: tx('Сохранить ZIP…'), title: tx('Ресурсы в ZIP') });
+      if (!ok) return;
+      localStorage.setItem('oo.zip.presets', pre.checked ? '1' : '0');
+      const types = sel.value === 'all' || sel.value === 'folderAll' ? TABS.map((t) => t.type) : [tab];
+      const items = [];
+      if (sel.value === 'sel') for (const id of ids) items.push({ type: tab, id });
+      else for (const t of types) for (const a of listFor(t)) {
+        if (SYSTEM.textboxes.includes(a)) continue;
+        if ((sel.value === 'folder' || sel.value === 'folderAll') && !(a.folder === curFolder || String(a.folder || '').startsWith(curFolder + '/'))) continue;
+        if (!pre.checked && !custom(a)) continue;
+        items.push({ type: t, id: a.id });
+      }
+      if (!items.length) { toast(tx('Нечего сохранять: подходящих ресурсов нет')); return; }
+      const name = sel.value === 'sel' ? tx('Ресурсы') : sel.value.startsWith('folder') ? curFolder : sel.value === 'tab' ? TABS.find((t) => t.type === tab).label : tx('Библиотека');
+      const busy = modal({ title: tx('Ресурсы в ZIP'), body: [h('p', null, tx`Сборка архива… (ресурсов: ${items.length})`)], foot: [], closable: false });
+      try {
+        const r = await window.api.lib.exportZip({ items, name: String(name).replace(/[\\/]/g, ' '), includePresets: pre.checked || sel.value === 'sel' });
+        busy.close();
+        if (r) toast(tx`Сохранено: ${r.assets} ресурсов, ${r.files} файлов, ${fmtBytes(r.bytes)}`, 6000);
+      } catch (e) { busy.close(); toast(tx('Не удалось сохранить архив: ') + (/4 GB/.test(e.message) ? tx('больше 4 ГБ — лучше по папкам') : e.message), 8000); }
+    }
+    async function importBundleZip() {
+      const busy = { close() {} };
+      try {
+        const r = await window.api.lib.importBundle();
+        if (!r) return;
+        await Lib.load();
+        toast(tx`Добавлено в библиотеку: ${r.added}, уже были: ${r.skipped}` + (r.hasProject ? tx(' (проект из архива открывается через «Файл → Открыть…»)') : ''), 8000);
+        renderTabs(); renderFolders(); renderList();
+        if (ctx.onLibraryChanged) ctx.onLibraryChanged();
+      } catch (e) { busy.close(); toast(tx('Не удалось прочитать архив: ') + e.message, 7000); }
+    }
+
     const dupBtn = h('button', { class: 'btn small', title: tx('Найти одинаковые ресурсы'), onclick: () => openDuplicates(tab, ctx, () => { renderFolders(); renderList(); }) }, tx('Дубликаты…'));
     const zipBtn = h('button', { class: 'btn small', title: tx('Персонажи из ZIP-архива с папкой спрайтов'), onclick: async () => {
       const r = await window.api.lib.importZip(curFolder || '');
@@ -895,7 +963,7 @@
         bulkBar,
         grid),
       editBox);
-    const m = modal({ title: tx('Библиотека ресурсов'), wide: true, body: [body], onClose: () => { document.querySelectorAll('.audio-player').forEach((p) => p._audio && p._audio.pause()); if (previewPlayer) previewPlayer.destroy(); ctx.audio.stopAll(); ctx.onLibraryChanged && ctx.onLibraryChanged(); } });
+    const m = modal({ title: tx('Библиотека ресурсов'), wide: true, body: [body], onClose: () => { stopPlayers(); PLAYERS.clear(); if (previewPlayer) previewPlayer.destroy(); ctx.audio.stopAll(); ctx.onLibraryChanged && ctx.onLibraryChanged(); } });
     m.el.insertBefore(tabsEl, m.body);
     if (!document.body.classList.contains('mobile')) m.body.style.overflow = 'hidden'; // на телефоне прокручивается всё окно целиком
 
@@ -1031,6 +1099,7 @@
             toast(tx('Удалено: ') + n);
             renderTabs(); renderFolders(); renderList(); renderEditor(); updateMoveSel();
           } }, tx('🗑 Удалить выбранные')),
+          window.api.lib.exportZip ? h('button', { class: 'btn small', title: tx('Сохранить выбранные ресурсы одним ZIP-файлом (перенести на другое устройство)'), onclick: () => exportZip([...multi]) }, tx('📦 В ZIP')) : null,
           h('button', { class: 'btn small', onclick: () => { for (const a of filtered()) if (!a.isPreset) multi.add(a.id); markCards(); updateMoveSel(); } }, tx('Выделить все')),
           h('button', { class: 'btn small', onclick: () => { multi.clear(); markCards(); updateMoveSel(); } }, tx('✕ Снять')));
       }
@@ -1169,6 +1238,8 @@
     }
 
     function renderEditor() {
+      stopPlayers(); // другой ресурс — прошлое прослушивание останавливается
+      if (ctx.audio) ctx.audio.stopSounds && ctx.audio.stopSounds();
       editBox.querySelectorAll('.audio-player').forEach((p) => p._audio && p._audio.pause());
       editBox.innerHTML = '';
       editBox.classList.toggle('open', !!draft);
@@ -1233,6 +1304,28 @@
         selectedId = saved.id; draft = JSON.parse(JSON.stringify(saved));
         renderList(); renderEditor();
       } }, tx('Копия'));
+      // обновление своего персонажа: заново добавленная версия заменяет эту во всех сценах (позы — по содержимому и названию)
+      const upd = isNew || tab !== 'characters' || draft.isPreset ? null : h('button', { class: 'btn', title: tx('Заменить этого персонажа новой версией (например, заново добавленной по коду): кадры всех сцен перейдут на неё, позы — по названию; этот персонаж удаляется'), onclick: async () => {
+        const items = Lib.list('characters').filter((c) => c.id !== draft.id).map((c) => ({ id: c.id, name: c.name, thumb: c.iconUrl ? { url: c.iconUrl, kind: 'icon' } : { url: c.poses?.[0]?.idleImageUrl, kind: 'char' }, sub: c.isPreset ? tx('стандартный') : '' }));
+        const r = await UI.pickerDialog({ title: tx`Новая версия для «${draft.name}»`, type: 'characters', items });
+        if (!r || !r.value) return;
+        const nc = Lib.char(r.value);
+        const names = new Set((nc.poses || []).map((p) => String(p.name).trim().toLowerCase()));
+        const lost = (draft.poses || []).filter((p) => !names.has(String(p.name).trim().toLowerCase())).map((p) => p.name);
+        const ok = await confirmDialog(tx`Заменить «${draft.name}» на «${nc.name}»?
+
+Кадры всех сцен перейдут на «${nc.name}», позы подберутся по названию. «${draft.name}» будет удалён из библиотеки.` + (lost.length ? tx`
+
+У новой версии нет поз: ${lost.slice(0, 12).join(', ')}${lost.length > 12 ? '…' : ''} — для них будет взята похожая или первая поза.` : ''), { ok: tx('Заменить') });
+        if (!ok) return;
+        const oldId = draft.id;
+        await window.api.lib.merge('characters', nc.id, [oldId]);
+        await Lib.load();
+        if (window.App && window.App.remapCharacter) window.App.remapCharacter(oldId, nc.id);
+        selectedId = nc.id; draft = JSON.parse(JSON.stringify(Lib.char(nc.id)));
+        renderFolders(); renderList(); renderEditor();
+        toast(tx`Готово: «${nc.name}» заменил старую версию`);
+      } }, tx('⇄ Обновить до…'));
       const exp = isNew || sysPreset ? null : h('button', { class: 'btn', title: tx('Сохранить ресурс одним файлом, чтобы передать другу'), onclick: async () => {
         const p = await window.api.lib.exportAsset(tab, draft.id);
         if (p) toast(tx('Сохранено: ') + p);
@@ -1245,7 +1338,7 @@
         h('div', { class: 'insp-title' }, isNew ? tx('Новый ресурс') : (draft.name || '—'), h('span', { class: 'muted', style: { fontWeight: 400, fontSize: '12px' } }, isNew ? '' : 'id ' + draft.id)),
         folderField,
         form,
-        h('div', { class: 'toolbar', style: { marginTop: '14px', position: 'sticky', bottom: 0, background: 'var(--panel)', padding: '8px 0' } }, save, dup, exp, show, h('div', { class: 'spacer' }), del));
+        h('div', { class: 'toolbar', style: { marginTop: '14px', position: 'sticky', bottom: 0, background: 'var(--panel)', padding: '8px 0' } }, save, dup, upd, exp, show, h('div', { class: 'spacer' }), del));
     }
 
     // Файл совпадает байт в байт с уже добавленным — спросить, что делать

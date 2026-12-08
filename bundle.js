@@ -137,9 +137,10 @@ function projectRefs(project) {
 
 // ---------- Сохранить проект с ресурсами ----------
 // S — storage.js, L — библиотека, project — объект проекта, text — проект в формате файла
-async function exportBundle({ S, L, project, text, name, filePath, includePresets = true, appVersion, localOf }) {
+// project: null — архив только с ресурсами (items: [{type, id}])
+async function exportBundle({ S, L, project, text, name, filePath, includePresets = true, appVersion, localOf, items }) {
   const resolve = makeResolver(L);
-  const refs = projectRefs(project);
+  const refs = project ? projectRefs(project) : Object.fromEntries(TYPES.map((t) => [t, new Set()]));
   const assets = []; const seen = new Set();
   const add = (type, a) => {
     if (!a) return;
@@ -157,6 +158,7 @@ async function exportBundle({ S, L, project, text, name, filePath, includePreset
     }
   };
   for (const type of TYPES) for (const id of refs[type]) add(type, resolve(type, id));
+  for (const it of items || []) if (TYPES.includes(it.type)) add(it.type, resolve(it.type, it.id));
   const files = {}; // путь в библиотеке → имя в архиве
   let n = 0;
   for (const { type, a } of assets) {
@@ -167,9 +169,13 @@ async function exportBundle({ S, L, project, text, name, filePath, includePreset
       files[v] = 'files/' + String(++n).padStart(5, '0') + (path.extname(v) || '.bin');
     }
   }
+  // ZIP без Zip64: больше 4 ГБ не записать
+  let total = 0;
+  for (const rel of Object.keys(files)) { try { total += fs.statSync(S.abs(rel)).size; } catch (e) {} }
+  if (total > 3.9e9) throw new Error('archive > 4 GB');
   const manifest = {
     format: 'oo-bundle', version: 1, app: appVersion || '', created: new Date().toISOString(), name: name || 'project',
-    project: 'project.objection',
+    project: project ? 'project.objection' : null,
     assets: assets.map(({ type, a }) => ({ type, asset: a })),
     files,
   };
@@ -178,7 +184,7 @@ async function exportBundle({ S, L, project, text, name, filePath, includePreset
   try {
     const z = new ZipWriter(fh);
     await z.put('oo-bundle.json', JSON.stringify(manifest), { deflate: true });
-    await z.put('project.objection', text, { deflate: true });
+    if (project) await z.put('project.objection', text, { deflate: true });
     for (const [rel, inZip] of Object.entries(files)) {
       const b = await fsp.readFile(S.abs(rel));
       bytes += b.length;
@@ -202,7 +208,8 @@ async function importBundle({ S, L, zipPath, tmpDir, folder, decode, encode }) {
     await unzipTo(zipPath, tmpDir);
     const manifest = JSON.parse(await fsp.readFile(path.join(tmpDir, 'oo-bundle.json'), 'utf8'));
     if (manifest.format !== 'oo-bundle') throw new Error('not oo-bundle');
-    const text = await fsp.readFile(path.join(tmpDir, manifest.project || 'project.objection'), 'utf8');
+    // project: null — в архиве только ресурсы, text = null
+    const text = manifest.project === null ? null : await fsp.readFile(path.join(tmpDir, manifest.project || 'project.objection'), 'utf8');
     const resolve = makeResolver(L);
     const remap = Object.fromEntries(TYPES.map((t) => [t, new Map()]));
     // файлы из архива переносятся во «входящие» и раскладываются вместе с ресурсом
@@ -261,7 +268,7 @@ async function importBundle({ S, L, zipPath, tmpDir, folder, decode, encode }) {
     S.saveNow();
     let outText = text;
     const changed = TYPES.some((t) => remap[t].size);
-    if (changed) outText = encode(remapProject(decode(text), remap));
+    if (changed && text != null) outText = encode(remapProject(decode(text), remap));
     return { name: manifest.name, text: outText, added, skipped, remapped: TYPES.reduce((s, t) => s + remap[t].size, 0) };
   } finally {
     fsp.rm(tmpDir, { recursive: true, force: true }).catch(() => {});

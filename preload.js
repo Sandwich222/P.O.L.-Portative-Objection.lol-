@@ -46,6 +46,9 @@ contextBridge.exposeInMainWorld('api', {
     saveThumb: (key, buf) => ipcRenderer.invoke('lib:saveThumb', key, buf),
     exportAsset: (type, id) => ipcRenderer.invoke('lib:exportAsset', type, id),
     importPack: (folder) => ipcRenderer.invoke('lib:importPack', folder),
+    exportZip: (o) => ipcRenderer.invoke('lib:exportZip', o),
+    importBundle: () => ipcRenderer.invoke('lib:importBundle'),
+    localize: () => ipcRenderer.invoke('lib:localize'),
     importZip: (folder) => ipcRenderer.invoke('lib:importZip', folder),
   },
   download: {

@@ -32,7 +32,7 @@
     ['easeInCubic', 'Cubic in'], ['easeOutCubic', 'Cubic out'], ['easeInOutCubic', 'Cubic in out'], ['easeInQuart', 'Quart in'], ['easeOutQuart', 'Quart out'], ['easeInOutQuart', 'Quart in out'],
     ['easeInQuint', 'Quint in'], ['easeOutQuint', 'Quint out'], ['easeInOutQuint', 'Quint in out'], ['easeInExpo', 'Expo in'], ['easeOutExpo', 'Expo out'], ['easeInOutExpo', 'Expo in out'],
     ['easeInCirc', 'Circ in'], ['easeOutCirc', 'Circ out'], ['easeInOutCirc', 'Circ in out'], ['spring', tx('Пружина')]];
-  App._t = { wrapColor, copyFrames, pasteFrames, moveFramesTo, liteFrame }; // для автотестов
+  App._t = { wrapColor, copyFrames, pasteFrames, moveFramesTo, liteFrame, renderFrames }; // для автотестов
 
   // ---------- Формат проекта ----------
   function uuid() { return crypto.randomUUID(); }
@@ -216,10 +216,23 @@
     const bg = Lib.bg(bgId);
     const c = Lib.char(f.characterId);
     const pose = c ? Lib.pose(c, f.poseId) : null;
+    // фильтры кадра видны и на миниатюре (наложения и зерно — примерно, только если действуют на фон)
+    const PU = window.PlayerUtil;
+    const fx = PU.effectsOf(f);
+    const sc = 84 / 720;
+    const fxBg = fx.length ? PU.layerCss(f, 1, sc) : '';
+    const fxCh = fx.length ? PU.layerCss(f, 2, sc) : '';
+    const withFx = (st, css) => (css ? { ...(st || {}), filter: css } : st);
     if (pose?.isSpeedlines) box.append(h('img', { class: 'tb-bg', src: Lib.url(SYSTEM.speedlines), loading: 'lazy' }));
-    else if (bg) box.append(h('img', { class: 'tb-bg', src: Lib.url(bg.url), loading: 'lazy', style: (f.flipped & 1) ? { transform: 'scaleX(-1)' } : null }));
-    if (pose) box.append(h('img', { class: 'tb-ch', src: Lib.url(pose.idleImageUrl), loading: 'lazy', style: charCss(c, f.flipped & 2, null) }));
-    if (bg && bg.deskUrl && !pose?.isSpeedlines) box.append(h('img', { class: 'tb-bg', src: Lib.url(bg.deskUrl), loading: 'lazy' }));
+    else if (bg) box.append(h('img', { class: 'tb-bg', src: Lib.url(bg.url), loading: 'lazy', style: withFx((f.flipped & 1) ? { transform: 'scaleX(-1)' } : null, fxBg) }));
+    if (pose) box.append(h('img', { class: 'tb-ch', src: Lib.url(pose.idleImageUrl), loading: 'lazy', style: withFx(charCss(c, f.flipped & 2, null), fxCh) }));
+    if (bg && bg.deskUrl && !pose?.isSpeedlines) box.append(h('img', { class: 'tb-bg', src: Lib.url(bg.deskUrl), loading: 'lazy', style: withFx(null, fxBg) }));
+    for (const e of fx) {
+      if (!(PU.normTarget(e.target) & 1)) continue;
+      const a = Math.max(0, Math.min(100, Number(e.amount ?? 50))) / 100;
+      if (e.type === 'tint') box.append(h('div', { class: 'tb-fx', style: { background: e.color || '#ff8800', opacity: a, mixBlendMode: e.blend && e.blend !== 'source-over' ? e.blend : 'multiply' } }));
+      if (e.type === 'vignette') box.append(h('div', { class: 'tb-fx', style: { background: `radial-gradient(ellipse at center, transparent ${Math.round(55 - 30 * a)}%, ${e.color || '#000'} 100%)`, opacity: 0.45 + 0.55 * a } }));
+    }
     if (!bg && !pose) box.append(h('div', { class: 'tb-none' }, f.characterId ? tx('нет в библиотеке') : tx('пусто')));
     return box;
   }
@@ -692,6 +705,7 @@
         B(tx('Копировать'), 'Ctrl+C', () => copyFrames()),
         B(tx('Вырезать'), 'Ctrl+X', () => cutFrames()),
         B(tx('Дублировать'), tx('Копии сразу после выделенных'), () => dupFrames()),
+        B(tx('🏞 Фон…'), tx('Поставить один фон на все выделенные кадры'), () => setBgForFrames(selectedIdxs())),
         B(tx('Удалить'), 'Delete', () => deleteFrames(), 'danger'));
     }
     if (clipN) bar.append(B(tx`Вставить ${clipN} после кадра ${Math.max(...selectedIdxs()) + 1}`, 'Ctrl+V', () => pasteFrames()));
@@ -699,6 +713,34 @@
     if (n) bar.append(B(tx('Выделить все'), 'Ctrl+A', () => { frames().forEach((f, i) => App.multi.add(i)); markMulti(); }), B('✕', tx('Снять выделение (Esc)'), () => clearMulti()));
     else bar.append(B('✕', tx('Очистить буфер кадров'), () => { App.clip = null; renderSelBar(); }));
   }
+  // Фон для нескольких кадров и замена фона во всём проекте
+  const bgItems = () => Lib.list('backgrounds').map((a) => ({ id: a.id, name: a.name, thumb: { url: a.url, kind: 'bg' }, sub: sourceLabel(a) }));
+  async function setBgForFrames(idxs) {
+    const r = await pickerDialog({ title: tx`Фон для кадров: ${idxs.length}`, items: bgItems(), type: 'backgrounds', allowNone: true, noneLabel: tx('Авто (фон персонажа)') });
+    if (!r) return;
+    pushUndo();
+    for (const i of idxs) {
+      const fr = frames()[i];
+      if (!fr) continue;
+      if (r.value == null) delete fr.backgroundId; else fr.backgroundId = r.value;
+      const nb = Lib.bg(fr.backgroundId || App.player.bgIndex[i]);
+      if (!nb || !nb.isWide) delete fr.transition;
+    }
+    markDirty(); App.player.setProject(App.project); renderFrames(); renderInspector(); showStill();
+    toast(tx`Фон поставлен в кадрах: ${idxs.length}`);
+  }
+  async function replaceBgEverywhere(fromId) {
+    const from = Lib.bg(fromId);
+    const r = await pickerDialog({ title: tx`Заменить «${from ? from.name : fromId}» во всём проекте на…`, items: bgItems().filter((x) => x.id !== fromId), type: 'backgrounds' });
+    if (!r || r.value == null) return;
+    pushUndo();
+    let n = 0;
+    for (const g of App.project.groups || []) for (const fr of g.frames || []) if (String(fr.backgroundId) === String(fromId)) { fr.backgroundId = r.value; const nb = Lib.bg(r.value); if (!nb || !nb.isWide) delete fr.transition; n++; }
+    markDirty(); App.player.setProject(App.project); renderFrames(); renderInspector(); showStill();
+    toast(tx`Фон заменён в кадрах: ${n}. Отмена — Ctrl+Z.`, 5000);
+  }
+
+  App.setBgForFrames = setBgForFrames; App.replaceBgEverywhere = replaceBgEverywhere;
   function cloneFrame(f) { const c = JSON.parse(JSON.stringify(f)); c.id = App.project.nextFrameId++; return c; }
   // Копирование кадров. Не полностью (как «Copy frame» на сайте) — только персонаж, поза, фон, отражение,
   // звук речи, имя и пара; без текста, затемнений, эффектов и действий.
@@ -1022,6 +1064,10 @@
     const fadeWho = h('div', { class: 'checks' }, whoList.map(([bit, label]) => chk(label, fadeBits & bit, (v) => edit((fr) => { fr.fade.characters = (Number(fr.fade.characters ?? 2) & ~bit) | (v ? bit : 0); }))));
     const fadeDur = h('input', { class: 'input', type: 'number', value: fade.duration ?? 500, onchange: (e) => edit((fr) => { fr.fade.duration = Number(e.target.value) || 0; }) });
     const fadeColor = h('input', { class: 'input', type: 'color', value: normHex(fade.color || '#000000'), style: { height: '34px', padding: '2px' }, onchange: (e) => edit((fr) => { fr.fade.color = e.target.value; }) });
+    // «прозрачное» затемнение: цвет не до конца непрозрачный (100 % — как на сайте)
+    const fadeOpacity = h('input', { class: 'input', type: 'number', min: 0, max: 100, step: 5, value: fade.opacity ?? 100, onchange: (e) => edit((fr) => { const v = Math.max(0, Math.min(100, Number(e.target.value))); if (Number.isFinite(v) && v < 100) fr.fade.opacity = v; else delete fr.fade.opacity; }) });
+    // плавная смена фона: прошлый фон растворяется в новом (персонажи и окно текста не мигают)
+    const bgFade = h('input', { class: 'input', type: 'number', min: 0, step: 100, placeholder: tx('0 — сразу'), value: f.bgFadeMs || '', onchange: (e) => edit((fr) => { const v = Math.max(0, Number(e.target.value) || 0); if (v) fr.bgFadeMs = v; else delete fr.bgFadeMs; }) });
 
     // фильтры: основной (f.effect — как на сайте) и дополнительные (f.extraEffects); плавность общая и хранится в основном
     const effList = window.PlayerUtil.effectsOf(f);
@@ -1054,7 +1100,7 @@
       // к чему применить: фон и каждый участник пары отдельно (битовая маска, как на сайте)
       const bits = window.PlayerUtil.normTarget(eff.target);
       const target = h('div', { class: 'checks' },
-        [[1, tx('Фон')], ...whoList].map(([bit, label]) => chk(label, bits & bit, (v) => editEffects((L) => {
+        [[1, tx('Фон')], ...whoList, [window.PlayerUtil.TEXTBOX_BIT, tx('Окно текста')]].map(([bit, label]) => chk(label, bits & bit, (v) => editEffects((L) => {
           const ALL = window.PlayerUtil.ALL_CHARS;
           let t = window.PlayerUtil.normTarget(L[idx].target);
           if (bit === 2 && !(pair && members.length)) t = v ? t | ALL : t & ~ALL; // одиночный персонаж — все места персонажей
@@ -1088,7 +1134,8 @@
     box.append(...[
       h('div', { class: 'insp-title' }, tx`Кадр ${App.sel + 1}`, h('span', { class: 'muted', style: { fontWeight: 400, fontSize: '12px' } }, tx`из ${frames().length}`)),
       h('div', { class: 'row' }, field(tx('Персонаж'), h('div', { class: 'picker-line' }, charBtn,
-        c ? h('button', { class: 'btn small', title: tx('Открыть этого персонажа в библиотеке (позы, выкрики, звук речи…)'), onclick: () => openLibrary(libCtx(), 'characters', c.id) }, '✎') : null)), field(tx('Фон'), bgBtn)),
+        c ? h('button', { class: 'btn small', title: tx('Открыть этого персонажа в библиотеке (позы, выкрики, звук речи…)'), onclick: () => openLibrary(libCtx(), 'characters', c.id) }, '✎') : null)), field(tx('Фон'), h('div', { class: 'picker-row' }, bgBtn,
+          f.backgroundId ? h('button', { class: 'btn small', title: tx('Заменить этот фон на другой во всех кадрах проекта'), onclick: () => replaceBgEverywhere(f.backgroundId) }, '⇄') : null))),
       wideSec,
       poseBlock,
       h('div', { class: 'row' },
@@ -1123,7 +1170,8 @@
           field(tx('Пауза между кадрами, мс'), numAct(15, String(App.project.options.autoplaySpeed ?? 500))))),
       h('div', { class: 'section' }, h('h4', null, tx('Затемнение')),
         h('div', { class: 'row' }, field(tx('Тип'), fadeType), f.fade ? field(tx('Что'), fadeTarget) : null),
-        f.fade ? h('div', { class: 'row' }, field(tx('Длительность, мс'), fadeDur), f.fade.target !== 'characters' ? field(tx('Цвет'), fadeColor) : field(tx('Кого'), fadeWho)) : null,
+        f.fade ? h('div', { class: 'row' }, field(tx('Длительность, мс'), fadeDur), f.fade.target !== 'characters' ? field(tx('Цвет'), fadeColor) : field(tx('Кого'), fadeWho), f.fade.target !== 'characters' ? field(tx('Непрозрачность цвета, %'), fadeOpacity) : null) : null,
+        h('div', { class: 'row' }, field(tx('Плавная смена фона (из прошлого фона в этот), мс'), bgFade), h('div', { class: 'hint', style: { alignSelf: 'end' } }, tx('Как переход в монтаже: персонажи и окно текста остаются на месте.'))),
         f.fade && f.fade.target !== 'characters' && f.fade.type === 'fadeOut'
           ? chk(tx('Только на этот кадр (со следующего кадра снова видно)'), f.fade.onlyThisFrame, (v) => edit((fr) => { if (v) fr.fade.onlyThisFrame = true; else delete fr.fade.onlyThisFrame; })) : null,
         f.fade && f.fade.target === 'characters' && f.fade.type === 'fadeOut' ? h('div', null,
@@ -1288,6 +1336,12 @@
     if (!(await confirmDiscard())) return;
     const r = file || await window.api.project.open();
     if (!r) return;
+    if (r.bundle && r.bundle.assetsOnly) { // в архиве только ресурсы (из библиотеки) — проект не меняется
+      await Lib.load();
+      App.player.setProject(App.project); renderFrames(); renderInspector(); showStill();
+      toast(tx`Ресурсы из архива: добавлено в библиотеку ${r.bundle.added}, уже были ${r.bundle.skipped}`, 7000);
+      return;
+    }
     let p;
     try { p = decodeProject(r.text); } catch (e) { toast(tx('Не удалось прочитать файл проекта'), 5000); return; }
     if (r.bundle) await Lib.load(); // ресурсы из архива уже в библиотеке
@@ -1510,6 +1564,9 @@
       if (f.charOpacity != null && Number(f.charOpacity) < 100) add(i, tx`${at(i)}: полупрозрачный персонаж — на сайте будет обычный`);
       const pp = f.popupId ? Lib.get('popups', f.popupId) : null;
       if (pp && pp.blend && pp.blend !== 'source-over') add(i, tx`${at(i)}: режим наложения картинки «${pp.name}» — на сайте его нет`);
+      if (f.fade && f.fade.opacity != null && f.fade.opacity < 100) add(i, tx`${at(i)}: полупрозрачное затемнение — на сайте цвет будет непрозрачным`);
+      if (f.bgFadeMs) add(i, tx`${at(i)}: плавная смена фона — на сайте фон сменится сразу`);
+      if (window.PlayerUtil.effectsOf(f).some((e) => window.PlayerUtil.normTarget(e.target) & window.PlayerUtil.TEXTBOX_BIT)) add(i, tx`${at(i)}: фильтр на окне текста — на сайте его нет`);
       if (pp && pp.fill) add(i, tx`${at(i)}: картинка «${pp.name}» растянута на весь кадр — на сайте она будет своего размера`);
       if (pp && ((pp.opacity != null && Number(pp.opacity) < 100) || Number(pp.fadeInMs) > 0 || Number(pp.fadeOutMs) > 0)) add(i, tx`${at(i)}: прозрачность или плавное появление картинки «${pp.name}» — на сайте её нет`);
       if (f.pairAllTalk && f.pair) add(i, tx`${at(i)}: «Говорят все в паре» — на сайте говорит только один персонаж`);
@@ -1798,6 +1855,43 @@
     });
   }
 
+  // Поза нового персонажа с тем же названием (иначе первая)
+  function mapPose(oldCharId, newCharId, poseId) {
+    const oc = Lib.char(oldCharId); const nc = Lib.char(newCharId);
+    if (!nc || !nc.poses || !nc.poses.length) return poseId;
+    const op = oc && oc.poses && oc.poses.find((p) => String(p.id) === String(poseId));
+    const norm = (x) => String(x || '').trim().toLowerCase();
+    const same = op && nc.poses.find((p) => norm(p.name) === norm(op.name));
+    return (same || nc.poses[0]).id;
+  }
+  // Заменить персонажа в кадрах проекта (говорящего и в позах участников пары); filter — какие кадры
+  function replaceCharInFrames(oldId, newId, filter = () => true) {
+    let n = 0;
+    for (const g of App.project.groups || []) for (const fr of g.frames || []) {
+      if (!filter(fr)) continue;
+      let hit = false;
+      if (String(fr.characterId) === String(oldId)) { fr.poseId = mapPose(oldId, newId, fr.poseId); fr.characterId = newId; hit = true; }
+      const pi = fr.pair && fr.pair.poseIds;
+      if (pi && pi[oldId] != null) { pi[newId] = mapPose(oldId, newId, pi[oldId]); delete pi[oldId]; hit = true; }
+      if (hit) n++;
+    }
+    return n;
+  }
+  App.replaceCharInFrames = replaceCharInFrames;
+  // Персонаж заменён новой версией (объединение в библиотеке): перевести открытый проект на новый номер, позы — через псевдонимы поз
+  App.remapCharacter = (oldId, newId) => {
+    const nc = Lib.char(newId);
+    if (!nc) return;
+    const pose = (pid) => { const p = Lib.pose(nc, pid); return p ? p.id : nc.poses?.[0]?.id; };
+    for (const g of App.project.groups || []) for (const fr of g.frames || []) {
+      if (String(fr.characterId) === String(oldId)) { fr.characterId = newId; fr.poseId = pose(fr.poseId); }
+      const pi = fr.pair && fr.pair.poseIds;
+      if (pi && pi[oldId] != null) { pi[newId] = pose(pi[oldId]); delete pi[oldId]; }
+    }
+    for (const p of App.project.pairs || []) for (const e of p.pairs || []) if (String(e.characterId) === String(oldId)) e.characterId = newId;
+    markDirty(); App.player.setProject(App.project); renderFrames(); renderInspector(); showStill();
+  };
+
   // копия пары — сразу после исходной
   function clonePair(p) {
     const np = JSON.parse(JSON.stringify(p));
@@ -1866,7 +1960,14 @@
             h('b', { style: { width: '22px' } }, k + 1),
             h('button', { class: 'picker-btn', style: { flex: 1 }, onclick: async () => {
               const r = await pickerDialog({ title: tx('Персонаж пары'), type: 'characters', items: Lib.list('characters').map((a) => ({ id: a.id, name: a.name, thumb: a.iconUrl ? { url: a.iconUrl, kind: 'icon' } : { url: a.poses?.[0]?.idleImageUrl, kind: 'char' }, sub: sourceLabel(a) })), selected: e.characterId });
-              if (r && r.value) { e.characterId = r.value; poses[r.value] = Lib.char(r.value)?.poses?.[0]?.id; changed(); render(); }
+              if (r && r.value && r.value !== e.characterId) {
+                const old = e.characterId;
+                e.characterId = r.value; poses[r.value] = Lib.char(r.value)?.poses?.[0]?.id;
+                // в кадрах с этой парой, где говорил заменённый персонаж, говорит новый (позы — по названию)
+                if (!pair.pairs.some((x) => x.characterId === old)) replaceCharInFrames(old, r.value, (fr) => fr.pair && fr.pair.id === pair.id);
+                if (speaker === old) speaker = r.value;
+                changed(); render();
+              }
             } }, c ? UI.thumbImg(c.iconUrl || c.poses?.[0]?.idleImageUrl, c.iconUrl ? 'icon' : 'char') : null, h('span', { class: 'nm' }, c ? c.name : 'id ' + e.characterId)),
             h('label', { class: 'chk', title: tx('Показать в предпросмотре как говорящего') }, h('input', { type: 'radio', name: 'pairSpeaker', checked: speaker === e.characterId, onchange: () => { speaker = e.characterId; refresh(); } }), tx('говорит')),
             h('button', { class: 'btn small', title: tx('Раньше (место в паре влияет на затемнение и отражение)'), disabled: k === 0, onclick: () => { pair.pairs.splice(k - 1, 0, pair.pairs.splice(k, 1)[0]); changed(); render(); } }, '↑'),

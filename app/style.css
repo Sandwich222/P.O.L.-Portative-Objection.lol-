@@ -402,3 +402,6 @@ body.mobile kbd { display: none; }
 .find-info { font-size: 12px; min-height: 16px; }
 .card .pick-play { position: absolute; left: 50%; top: 22px; transform: translateX(-50%); width: 40px; height: 40px; border-radius: 50%; background: rgba(0,0,0,.6); color: #fff; border: 1px solid rgba(255,255,255,.35); font-size: 13px; display: flex; align-items: center; justify-content: center; cursor: pointer; z-index: 2; }
 .card .pick-play:hover, .card .pick-play.on { background: var(--accent2, #3fb38a); }
+.picker-row { display: flex; gap: 6px; align-items: stretch; }
+.picker-row .picker-btn { flex: 1; min-width: 0; }
+.thumb .tb-fx { position: absolute; inset: 0; pointer-events: none; }

@@ -267,8 +267,35 @@ async function stageBuffer(buf, name, kind = 'dl') {
 
 // ---------- проверка: файлы ресурсов удалены вручную (например, в проводнике) ----------
 // Убирает из библиотеки ресурсы, у которых не осталось нужных файлов; у персонажей — позы без картинок.
+// Файлы, перенесённые «раскладкой» (organizeAsset), если программу закрыли до сохранения library.json:
+// ссылка ещё на старое место, а файл уже лежит там, куда его кладёт plan(). Ссылка исправляется,
+// чтобы checkFiles не убрал такие позы и ресурсы.
+function recoverMoved() {
+  const lib = st.lib;
+  const moved = new Map();
+  for (const t of TYPES) {
+    for (const a of lib[t] || []) {
+      let items;
+      try { items = plan(t, a); } catch (e) { continue; }
+      for (const [o, k, base] of items) {
+        const src = o[k];
+        if (!isLocal(src) || /^system\//i.test(src) || fs.existsSync(abs(src))) continue;
+        const ext = extOf(src);
+        for (let n = 1; n <= 30; n++) {
+          const cand = n === 1 ? base + ext : `${base} (${n})${ext}`;
+          if (fs.existsSync(abs(cand))) { moved.set(src.toLowerCase(), cand); o[k] = cand; break; }
+        }
+      }
+    }
+  }
+  for (const [u, v] of Object.entries(lib.urlMap)) { const nv = moved.get(String(v).toLowerCase()); if (nv) lib.urlMap[u] = nv; }
+  return moved.size;
+}
+
 function checkFiles() {
   const lib = st.lib;
+  const recovered = recoverMoved();
+  if (recovered) saveNow();
   const gone = (u) => isLocal(u) && !fs.existsSync(abs(u));
   const removed = [];
   let fixedPoses = 0;
@@ -297,7 +324,7 @@ function checkFiles() {
     });
   }
   if (removed.length || fixedPoses) saveNow();
-  return { removed, fixedPoses };
+  return { removed, fixedPoses, recovered };
 }
 
 // ---------- переход со старой раскладки (files/<хеш>) и уборка ----------

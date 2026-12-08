@@ -67,6 +67,9 @@ window.api = {
     saveThumb: (key, buf) => invoke('lib:saveThumb', key, buf),
     exportAsset: (type, id) => invoke('lib:exportAsset', type, id),
     importPack: (folder) => invoke('lib:importPack', folder),
+    exportZip: (o) => invoke('lib:exportZip', o),
+    importBundle: () => invoke('lib:importBundle'),
+    localize: () => invoke('lib:localize'),
     importZip: (folder) => invoke('lib:importZip', folder),
   },
   download: {
