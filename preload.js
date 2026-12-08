@@ -18,7 +18,7 @@ contextBridge.exposeInMainWorld('api', {
     upsert: (type, asset) => ipcRenderer.invoke('lib:upsert', type, asset),
     remove: (type, id) => ipcRenderer.invoke('lib:remove', type, id),
     removeMany: (type, ids) => ipcRenderer.invoke('lib:removeMany', type, ids),
-    checkFiles: () => ipcRenderer.invoke('lib:checkFiles'),
+    checkFiles: (opts) => ipcRenderer.invoke('lib:checkFiles', opts),
     setPresets: (kind, list) => ipcRenderer.invoke('lib:setPresets', kind, list),
     startupCheck: () => ipcRenderer.invoke('lib:startupCheck'),
     newId: () => ipcRenderer.invoke('lib:newId'),
@@ -49,6 +49,9 @@ contextBridge.exposeInMainWorld('api', {
     exportZip: (o) => ipcRenderer.invoke('lib:exportZip', o),
     importBundle: () => ipcRenderer.invoke('lib:importBundle'),
     localize: () => ipcRenderer.invoke('lib:localize'),
+    recoverFromFolders: () => ipcRenderer.invoke('lib:recoverFromFolders'),
+    backups: () => ipcRenderer.invoke('lib:backups'),
+    restoreBackup: (n) => ipcRenderer.invoke('lib:restoreBackup', n),
     importZip: (folder) => ipcRenderer.invoke('lib:importZip', folder),
   },
   download: {

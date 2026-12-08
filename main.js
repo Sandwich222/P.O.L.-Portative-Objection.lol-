@@ -668,6 +668,105 @@ async function localizeAssets(types = ['characters', 'backgrounds', 'music', 'so
   return { assets, files };
 }
 
+// Ресурсы, которые пропали из library.json, а их файлы остались в Customs: собрать заново по папкам.
+// Настройки (сдвиги, голос, время звуков поз и т. п.) не восстанавливаются — только картинки, позы и звуки.
+function recoverFromFolders() {
+  const L = lib();
+  const idx = S.buildFileIndex();
+  const used = new Set();
+  for (const t of S.TYPES) for (const a of L[t] || []) for (const [o, k] of S.urlRefs(t, a)) if (S.isLocal(o[k])) used.add(o[k].toLowerCase());
+  // urlMap не в счёт: в нём остаются и файлы пропавших ресурсов, скачанных с сайта
+  const usedDirs = new Set();
+  for (const u of used) { const p = u.split('/'); for (let i = 2; i < p.length; i++) usedDirs.add(p.slice(0, i).join('/')); }
+  const IMG = /\.(png|gif|webp|jpe?g|jfif|apng|avif|bmp)$/i;
+  const AUD = /\.(mp3|ogg|oga|opus|wav|m4a|flac|webm|aac)$/i;
+  const base = (r) => r.slice(r.lastIndexOf('/') + 1);
+  const dir = (r) => r.slice(0, r.lastIndexOf('/'));
+  const stem = (f) => f.replace(/\.[^.]+$/, '');
+  const clean = (n) => n.replace(/\s*\[\d+\]$/, '');
+  const free = [...idx.exact].filter((r) => r.startsWith('Customs/') && !used.has(r.toLowerCase()));
+  const freeSet = new Set(free);
+  const added = { characters: 0, backgrounds: 0, music: 0, sounds: 0, evidence: 0, popups: 0 };
+  const now = Date.now();
+  const folderOf = (d, top) => d.split('/').slice(2, top ? undefined : -1).join('/');
+
+  // персонажи: Customs/Characters/<папки>/<Имя>/<Поза>/idle|talk|pre-N|sound-N, <Имя>/icon|blip, <Имя>/Bubbles/…
+  const chars = new Map();
+  const charOf = (r) => {
+    const d = dir(r); const st = stem(base(r)).toLowerCase();
+    if (base(d) === 'Bubbles') return dir(d);
+    if (/^(idle|talk|pre-\d+|sound-\d+)$/.test(st)) return dir(d);
+    if (st === 'icon' && ['.png', '.gif', '.webp', '.jpg', '.jpeg', '.apng', '.avif'].some((e) => freeSet.has(d + '/idle' + e))) return dir(d);
+    return d;
+  };
+  for (const r of free) {
+    if (!r.startsWith('Customs/Characters/')) continue;
+    const c = charOf(r);
+    if (c.split('/').length < 3 || usedDirs.has(c.toLowerCase())) continue;
+    if (!chars.has(c)) chars.set(c, []);
+    chars.get(c).push(r);
+  }
+  for (const [c, files] of chars) {
+    const poses = new Map();
+    const ch = { id: L.nextId++, name: clean(base(c)), nameplate: clean(base(c)).split(' ')[0], side: 'witness', alignment: 0, offsetX: 0, offsetY: 0, size: 100, limitWidth: false, blipUrl: '/Audio/blip.wav', backgroundId: null, iconUrl: '', poses: [], speechBubbles: [], source: 'custom', folder: folderOf(c), added: now, recovered: true };
+    const bubbles = new Map();
+    for (const r of files) {
+      const d = dir(r); const st = stem(base(r)).toLowerCase();
+      if (base(d) === 'Bubbles') { const n = stem(base(r)); const b = bubbles.get(n) || { name: n }; if (IMG.test(r)) b.imageUrl = r; else if (AUD.test(r)) b.soundUrl = r; bubbles.set(n, b); continue; }
+      if (d === c) {
+        if (st === 'icon' && IMG.test(r)) ch.iconUrl = r;
+        else if (st === 'blip' && AUD.test(r)) ch.blipUrl = r;
+        else if (st === 'gallery' && IMG.test(r)) ch.galleryImageUrl = r;
+        else if (st === 'gallery-aj' && IMG.test(r)) ch.galleryAJImageUrl = r;
+        continue;
+      }
+      const g = poses.get(d) || { name: base(d), pre: [], snd: [] };
+      if (st === 'idle' && IMG.test(r)) g.idle = r;
+      else if (st === 'talk' && IMG.test(r)) g.talk = r;
+      else if (st === 'icon' && IMG.test(r)) g.icon = r;
+      else if (/^pre-\d+$/.test(st) && IMG.test(r)) g.pre.push([+st.slice(4), r]);
+      else if (/^sound-\d+$/.test(st) && AUD.test(r)) g.snd.push([+st.slice(6), r]);
+      poses.set(d, g);
+    }
+    for (const g of [...poses.values()].sort((a, b) => a.name.localeCompare(b.name, 'ru', { numeric: true }))) {
+      const idle = g.idle || g.talk;
+      if (!idle) continue;
+      const id = L.nextId++;
+      ch.poses.push({
+        id, name: g.name, idleImageUrl: idle, speakImageUrl: g.talk || idle, isSpeedlines: false, iconUrl: g.icon || '', order: ch.poses.length,
+        poseStates: g.pre.sort((a, b) => a[0] - b[0]).map(([, u], i) => ({ id: i, poseId: id, imageUrl: u, nextPoseDelay: 0, noSpeakDelay: false })),
+        poseAudioTicks: g.snd.sort((a, b) => a[0] - b[0]).map(([, u], i) => ({ id: i, poseId: id, fileName: u, time: 0, volume: 100 })),
+        poseFunctionTicks: [],
+      });
+    }
+    for (const b of bubbles.values()) if (b.imageUrl) ch.speechBubbles.push({ id: L.nextId++, name: b.name, imageUrl: b.imageUrl, soundUrl: b.soundUrl || null, shake: true, fullscreen: false, duration: 1200, order: ch.speechBubbles.length });
+    if (!ch.poses.length) continue;
+    L.characters.push(ch); added.characters++;
+  }
+
+  // файлы-ресурсы: Customs/<Тип>/<папки>/<Имя>.ext (+ «(стол)», «(звук)», «(рамка)»)
+  const single = (type, dirName, re, extra) => {
+    const pre = `Customs/${dirName}/`;
+    const mine = free.filter((r) => r.startsWith(pre) && re.test(r));
+    const byBase = new Map(mine.map((r) => [stem(r).toLowerCase(), r]));
+    for (const r of mine) {
+      const n = stem(base(r));
+      if (/ \((стол|звук|рамка)\)$/.test(n) && byBase.has(stem(r).replace(/ \((стол|звук|рамка)\)$/, '').toLowerCase())) continue;
+      const a = { id: L.nextId++, name: clean(n), url: r, source: 'custom', folder: folderOf(dir(r) + '/x'), added: now, recovered: true };
+      extra && extra(a, (suffix, re2) => { const f = free.find((x) => x.toLowerCase().startsWith((stem(r) + ` (${suffix})`).toLowerCase() + '.') && re2.test(x)); return f || null; });
+      L[type].push(a); added[type]++;
+    }
+  };
+  single('backgrounds', 'Backgrounds', IMG, (a, sib) => { a.deskUrl = sib('стол', IMG); a.isWide = false; });
+  single('music', 'Music', AUD, (a) => { a.volume = 100; });
+  single('sounds', 'Sounds', AUD, (a) => { a.volume = 100; });
+  single('popups', 'Popups', IMG, (a, sib) => { const snd = sib('звук', AUD); if (snd) a.introSound = snd; });
+  single('evidence', 'Evidence', IMG, (a, sib) => { a.boxUrl = sib('рамка', IMG); a.soundUrl = sib('звук', AUD); });
+  const total = Object.values(added).reduce((x, y) => x + y, 0);
+  if (total) { S.backupLibrary(true); S.saveNow(); }
+  return { added, total };
+}
+
 function decodeProjectText(text) {
   const t = String(text || '').trim();
   return JSON.parse(t.startsWith('{') ? t : Buffer.from(t.replace(/\s+/g, ''), 'base64').toString('utf8'));
@@ -978,7 +1077,7 @@ function registerIpc() {
     S.saveNow();
     return { label: op.label, type: op.type, left: undoStack.length };
   });
-  ipcMain.handle('lib:checkFiles', () => S.checkFiles());
+  ipcMain.handle('lib:checkFiles', (e, opts) => S.checkFiles(opts || {}));
   // пресеты пар и замен имён (общие для всех проектов)
   ipcMain.handle('lib:setPresets', (e, kind, list) => {
     const L = lib();
@@ -1204,6 +1303,19 @@ function registerIpc() {
     return Bundle.exportBundle({ S, L: lib(), project: null, items, name, filePath: r.filePath, includePresets, appVersion: app.getVersion(), localOf: (ref) => lib().urlMap[absUrl(ref)] || null });
   });
   ipcMain.handle('lib:localize', async () => localizeAssets());
+  ipcMain.handle('lib:recoverFromFolders', () => recoverFromFolders());
+  // копии library.json (library.json.bak1…3) и возврат к одной из них
+  ipcMain.handle('lib:backups', () => [1, 2, 3].map((i) => { const f = S.st.file + '.bak' + i; try { const st = fs.statSync(f); return { n: i, time: st.mtimeMs, size: st.size }; } catch (e) { return null; } }).filter(Boolean));
+  ipcMain.handle('lib:restoreBackup', (e, n) => {
+    const f = S.st.file + '.bak' + Number(n);
+    if (!fs.existsSync(f)) throw new Error('no backup');
+    JSON.parse(fs.readFileSync(f, 'utf8'));
+    fs.copyFileSync(S.st.file, S.st.file + '.before-restore');
+    fs.copyFileSync(f, S.st.file);
+    S.load(LIB_DIR);
+    const um = {}; for (const [k, v] of Object.entries(lib().urlMap)) um[absUrl(k)] = v; lib().urlMap = um;
+    return true;
+  });
   // lib:importZip уже занят (персонажи из ZIP) — второй обработчик с тем же именем не даёт открыться окну
   ipcMain.handle('lib:importBundle', async () => {
     const r = await dialog.showOpenDialog(win, { title: tx('Ресурсы из ZIP'), filters: [{ name: tx('Ресурсы или проект с ресурсами (ZIP)'), extensions: ['zip'] }], properties: ['openFile'] });
@@ -1367,7 +1479,9 @@ if (!gotLock) {
   app.whenReady().then(async () => {
     launchFile = launchFile || fileFromArgv(process.argv);
     LIB_DIR = pickLibraryDir();
+    const T0 = Date.now(); const prof = (m) => { if (process.env.OO_PROFILE) console.log('[prof]', m, Date.now() - T0, 'ms'); };
     S.load(LIB_DIR);
+    prof('load');
     // старые версии хранили адреса в разном виде — приводим к одному
     const um = {};
     for (const [k, v] of Object.entries(lib().urlMap)) um[absUrl(k)] = v;
@@ -1376,14 +1490,18 @@ if (!gotLock) {
     if (lib().layout !== S.LAYOUT) {
       try { await S.organizeAll(SYSTEM_URLS); } catch (e) { console.error('organize failed', e); }
     } else {
-      // ресурсы, чьи файлы удалили вручную, убираем из библиотеки
-      try { const r = S.checkFiles(); if (r.removed.length || r.fixedPoses) startupCheck = r; } catch (e) { console.error('checkFiles', e); }
+      // копия library.json (не чаще раза в 12 ч) и проверка файлов: при запуске ничего не удаляется,
+      // только чинятся ссылки и сообщается, у каких ресурсов нет файлов
+      S.backupLibrary(false);
+      try { const r = S.checkFiles(); if (r.missing.length || r.missingPoses) startupCheck = r; } catch (e) { console.error('checkFiles', e); }
+      prof('checkFiles');
       S.clearTrash();
       S.collectGarbage().catch(() => {});
     }
     registerProtocol();
     registerIpc();
     createWindow();
+    prof('window');
   });
   app.on('window-all-closed', () => { if (S.st.saveTimer) S.saveNow(); app.quit(); });
 }

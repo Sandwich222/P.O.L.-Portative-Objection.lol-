@@ -27,11 +27,42 @@
     clip: null, // скопированные кадры
   };
   window.App = App;
-  const EASE_LIST = [['', tx('Линейно')], ['ease', 'Ease'], ['easeIn', 'Ease in'], ['easeOut', 'Ease out'], ['easeInOut', 'Ease in out'],
-    ['easeInSine', 'Sine in'], ['easeOutSine', 'Sine out'], ['easeInOutSine', 'Sine in out'], ['easeInQuad', 'Quad in'], ['easeOutQuad', 'Quad out'], ['easeInOutQuad', 'Quad in out'],
-    ['easeInCubic', 'Cubic in'], ['easeOutCubic', 'Cubic out'], ['easeInOutCubic', 'Cubic in out'], ['easeInQuart', 'Quart in'], ['easeOutQuart', 'Quart out'], ['easeInOutQuart', 'Quart in out'],
-    ['easeInQuint', 'Quint in'], ['easeOutQuint', 'Quint out'], ['easeInOutQuint', 'Quint in out'], ['easeInExpo', 'Expo in'], ['easeOutExpo', 'Expo out'], ['easeInOutExpo', 'Expo in out'],
-    ['easeInCirc', 'Circ in'], ['easeOutCirc', 'Circ out'], ['easeInOutCirc', 'Circ in out'], ['spring', tx('Пружина')]];
+  // Плавности (как у перехода по широкому фону на сайте) — с описанием и графиком, что они делают
+  const EASE_KIND = { In: tx('разгон'), Out: tx('торможение'), InOut: tx('разгон и торможение') };
+  const EASE_STRENGTH = { Sine: tx('совсем мягко'), Quad: tx('мягко'), Cubic: tx('средне'), Quart: tx('сильно'), Quint: tx('очень сильно'), Expo: tx('резче всех'), Circ: tx('резко у края') };
+  const EASE_LIST = [['', tx('Линейно — равномерно')], ['ease', tx('Ease — мягко')], ['easeIn', tx('Ease in — разгон')], ['easeOut', tx('Ease out — торможение')], ['easeInOut', tx('Ease in out — разгон и торможение')]];
+  for (const str of Object.keys(EASE_STRENGTH)) for (const k of ['In', 'Out', 'InOut']) EASE_LIST.push([`ease${k}${str}`, `${str} ${k === 'InOut' ? 'in out' : k.toLowerCase()} — ${EASE_KIND[k]}, ${EASE_STRENGTH[str]}`]);
+  EASE_LIST.push(['spring', tx('Пружина — с отскоками в конце')]);
+  function easeDesc(id) {
+    if (!id) return tx('С одной скоростью от начала до конца.');
+    if (id === 'ease') return tx('Медленный старт, быстрая середина, плавный конец.');
+    if (id === 'spring') return tx('В конце отскакивает, как мячик.');
+    const m = String(id).match(/^ease(InOut|In|Out)(\w*)$/);
+    if (!m) return '';
+    const base = m[1] === 'In' ? tx('Медленно в начале, быстро в конце') : m[1] === 'Out' ? tx('Быстро в начале, медленно в конце') : tx('Медленно в начале и в конце, быстро в середине');
+    return base + (m[2] ? ` (${EASE_STRENGTH[m[2]]}).` : '.');
+  }
+  // Выбор плавности: список + график (по горизонтали — время, по вертикали — сколько пройдено) + описание
+  function easeField(value, onchange, disabled) {
+    const NS = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(NS, 'svg');
+    svg.setAttribute('viewBox', '-2 -10 68 60'); svg.setAttribute('class', 'ease-curve');
+    const frame = document.createElementNS(NS, 'rect'); frame.setAttribute('x', 0); frame.setAttribute('y', 0); frame.setAttribute('width', 64); frame.setAttribute('height', 40); frame.setAttribute('class', 'ease-box');
+    const line = document.createElementNS(NS, 'polyline'); line.setAttribute('class', 'ease-line');
+    svg.append(frame, line);
+    const desc = h('div', { class: 'hint ease-desc' });
+    const draw = (id) => {
+      const fn = window.PlayerUtil.easingFn(id || 'linear');
+      const pts = [];
+      for (let i = 0; i <= 32; i++) { const t = i / 32; pts.push(`${(t * 64).toFixed(1)},${(40 - fn(t) * 40).toFixed(1)}`); }
+      line.setAttribute('points', pts.join(' '));
+      desc.textContent = easeDesc(id);
+    };
+    const sel = h('select', { class: 'input', disabled: disabled || null, oninput: (e) => draw(e.target.value), onchange: (e) => onchange(e.target.value || null) },
+      EASE_LIST.map(([v, l]) => h('option', { value: v, selected: (value || '') === v || null }, l)));
+    draw(value || '');
+    return h('div', { class: 'ease-field' }, h('div', { class: 'picker-line', style: { alignItems: 'center' } }, sel, svg), desc);
+  }
   App._t = { wrapColor, copyFrames, pasteFrames, moveFramesTo, liteFrame, renderFrames }; // для автотестов
 
   // ---------- Формат проекта ----------
@@ -118,7 +149,7 @@
   let poseTab = null; // чья поза открыта в инспекторе кадра с парой (id персонажа); null — говорящий
   function scheduleAutosave() {
     clearTimeout(autosaveTimer);
-    autosaveTimer = setTimeout(autosave, 1500);
+    autosaveTimer = setTimeout(() => { if (App.player && App.player.playing) { App.savePending = true; return; } autosave(); }, 1500);
     scheduleSceneSave();
   }
   function autosave() {
@@ -132,7 +163,8 @@
   let sceneSaving = Promise.resolve();
   function scheduleSceneSave() {
     clearTimeout(sceneTimer);
-    sceneTimer = setTimeout(() => { sceneTimer = null; saveSceneNow(); }, 2500);
+    // во время просмотра не сохраняем (на телефоне сжатие и запись проекта дают рывки) — после остановки
+    sceneTimer = setTimeout(() => { sceneTimer = null; if (App.player && App.player.playing) { App.savePending = true; return; } saveSceneNow(); }, 2500);
   }
   // Миниатюра сцены: фон и персонаж первого кадра, где они есть
   let thumbCache = { key: null, url: null };
@@ -218,10 +250,13 @@
     const pose = c ? Lib.pose(c, f.poseId) : null;
     // фильтры кадра видны и на миниатюре (наложения и зерно — примерно, только если действуют на фон)
     const PU = window.PlayerUtil;
-    const fx = PU.effectsOf(f);
+    // фильтр, продолжающийся с прошлого кадра, тоже виден
+    const src = PU.effectsOf(f).length ? idx : App.player.filterSource(idx);
+    const ff = src >= 0 && src !== idx ? frames()[src] : f;
+    const fx = PU.effectsOf(ff);
     const sc = 84 / 720;
-    const fxBg = fx.length ? PU.layerCss(f, 1, sc) : '';
-    const fxCh = fx.length ? PU.layerCss(f, 2, sc) : '';
+    const fxBg = fx.length ? PU.layerCss(ff, 1, sc) : '';
+    const fxCh = fx.length ? PU.layerCss(ff, 2, sc) : '';
     const withFx = (st, css) => (css ? { ...(st || {}), filter: css } : st);
     if (pose?.isSpeedlines) box.append(h('img', { class: 'tb-bg', src: Lib.url(SYSTEM.speedlines), loading: 'lazy' }));
     else if (bg) box.append(h('img', { class: 'tb-bg', src: Lib.url(bg.url), loading: 'lazy', style: withFx((f.flipped & 1) ? { transform: 'scaleX(-1)' } : null, fxBg) }));
@@ -532,6 +567,15 @@
     const menu = h('div', { class: 'dropdown tagmenu', style: { top: r.bottom + 4 + 'px', left: Math.min(r.left, window.innerWidth - 320) + 'px' } },
       items.map((it) => it === '-' ? h('hr') : h('button', { onclick: () => { menu.remove(); it.fn(); } }, it.label, it.kbd ? h('kbd', null, it.kbd) : null)));
     document.body.append(menu);
+    if (document.body.classList.contains('mobile')) {
+      // телефон: пункты в две колонки и меню там, где больше места (обычно над кнопкой — не закрывает текст кадра)
+      menu.classList.add('compact');
+      const mh = menu.offsetHeight;
+      const above = r.top - 8;
+      const below = window.innerHeight - r.bottom - 8;
+      // над кнопкой, если помещается (там просмотр — пока печатается текст, он не нужен), иначе где больше места
+      if (mh <= above || above > below) { menu.style.top = Math.max(4, r.top - 4 - Math.min(mh, above)) + 'px'; menu.style.maxHeight = above + 'px'; } else menu.style.maxHeight = below + 'px';
+    }
     const close = (e) => { if (!menu.contains(e.target)) { menu.remove(); document.removeEventListener('mousedown', close, true); } };
     setTimeout(() => document.addEventListener('mousedown', close, true), 0);
   }
@@ -969,8 +1013,7 @@
       const pos = (v, label, title) => h('button', { class: 'btn small' + (cur === v ? ' primary' : ''), title, onclick: () => setLeft(v) }, label);
       const dur = h('input', { class: 'input', type: 'number', min: 0, step: 100, value: tr && tr.duration ? tr.duration : '', placeholder: tx('0 — без перехода'), disabled: !canPan || null,
         onchange: (e) => edit((fr) => { const d = Math.max(0, Number(e.target.value) || 0); fr.transition = { left: cur ?? 0, easing: null, ...(fr.transition || {}), duration: d }; }, { rerenderInspector: true }) });
-      const ease = h('select', { class: 'input', disabled: !canPan || !(tr && tr.duration > 0) || null, onchange: (e) => edit((fr) => { fr.transition = { left: cur ?? 0, duration: 0, ...(fr.transition || {}), easing: e.target.value || null }; }) },
-        EASE_LIST.map(([v, l]) => h('option', { value: v, selected: (tr && (tr.easing || '')) === v || null }, l)));
+      const ease = easeField(tr && tr.easing, (v) => edit((fr) => { fr.transition = { left: cur ?? 0, duration: 0, ...(fr.transition || {}), easing: v }; }), !canPan || !(tr && tr.duration > 0));
       return h('div', { class: 'section' }, h('h4', null, tx('Широкий фон')),
         h('div', { class: 'hint' }, tx('Панорама целиком (например, зал суда со всеми стойками). Персонажи стоят у «своей» стойки: защита — слева, свидетель — в центре, обвинение — справа; пары и сдвиги считаются внутри стойки. Что видно в кадре, сохраняется на следующих кадрах, пока его не поменяют.')),
         field(tx('Где стоят персонажи кадра'), spotSel),
@@ -1171,7 +1214,9 @@
       h('div', { class: 'section' }, h('h4', null, tx('Затемнение')),
         h('div', { class: 'row' }, field(tx('Тип'), fadeType), f.fade ? field(tx('Что'), fadeTarget) : null),
         f.fade ? h('div', { class: 'row' }, field(tx('Длительность, мс'), fadeDur), f.fade.target !== 'characters' ? field(tx('Цвет'), fadeColor) : field(tx('Кого'), fadeWho), f.fade.target !== 'characters' ? field(tx('Непрозрачность цвета, %'), fadeOpacity) : null) : null,
+        f.fade ? field(tx('Плавность затемнения'), easeField(f.fade.easing, (v) => edit((fr) => { if (!fr.fade) return; if (v) fr.fade.easing = v; else delete fr.fade.easing; }))) : null,
         h('div', { class: 'row' }, field(tx('Плавная смена фона (из прошлого фона в этот), мс'), bgFade), h('div', { class: 'hint', style: { alignSelf: 'end' } }, tx('Как переход в монтаже: персонажи и окно текста остаются на месте.'))),
+        f.bgFadeMs ? field(tx('Плавность смены фона'), easeField(f.bgFadeEasing, (v) => edit((fr) => { if (v) fr.bgFadeEasing = v; else delete fr.bgFadeEasing; }))) : null,
         f.fade && f.fade.target !== 'characters' && f.fade.type === 'fadeOut'
           ? chk(tx('Только на этот кадр (со следующего кадра снова видно)'), f.fade.onlyThisFrame, (v) => edit((fr) => { if (v) fr.fade.onlyThisFrame = true; else delete fr.fade.onlyThisFrame; })) : null,
         f.fade && f.fade.target === 'characters' && f.fade.type === 'fadeOut' ? h('div', null,
@@ -1183,7 +1228,18 @@
         effList.map(effRow),
         h('div', { class: 'row' }, effAdd),
         effList.length > 1 ? h('div', { class: 'hint' }, tx('Фильтры накладываются по порядку сверху вниз.')) : null,
-        effList.length ? h('div', { class: 'row' }, field(tx('Плавно наложить, мс'), effIn), field(tx('Плавно снять после, мс'), effOut)) : null),
+        effList.length ? h('div', { class: 'row' }, field(tx('Плавно наложить, мс'), effIn), field(tx('Плавно снять после, мс'), effOut)) : null,
+        effList.length ? chk(tx('Продолжать в следующих кадрах (пока в кадре нет своего фильтра или «снять»)'), !!(f.effect && f.effect.keep), (v) => edit((fr) => { if (!fr.effect) return; if (v) fr.effect.keep = true; else delete fr.effect.keep; })) : null,
+        (() => {
+          // своего фильтра нет, но он продолжается с прошлого кадра — показать откуда и дать снять
+          if (effList.length) return null;
+          const src = App.player.filterSource(App.sel);
+          const prevSrc = App.sel > 0 ? App.player.filterSource(App.sel - 1) : -1;
+          if (src < 0 && !f.effectStop) return null;
+          return h('div', null,
+            src >= 0 ? h('div', { class: 'hint' }, tx`Фильтр продолжается с кадра ${src + 1}.`) : null,
+            src >= 0 || f.effectStop || prevSrc >= 0 ? chk(tx('Снять фильтр с этого кадра'), !!f.effectStop, (v) => edit((fr) => { if (v) fr.effectStop = true; else delete fr.effectStop; }, { rerenderInspector: true })) : null);
+        })()),
       h('div', { class: 'section' }, h('h4', null, tx('Пара персонажей')),
         h('div', { class: 'row' }, field(tx('Пара'), pairSel), h('div', { class: 'field' }, h('button', { class: 'btn small', onclick: () => (pair ? openPairEditor(pair, f) : openSettings('pairs')) }, pair ? tx('Настроить эту пару…') : tx('Настроить пары…')))),
         pair ? h('div', { class: 'row' }, h('button', { class: 'btn small', title: tx('Копия пары с теми же персонажами — в ней можно поменять положение, не трогая остальные кадры'), onclick: () => {
@@ -1566,6 +1622,8 @@
       if (pp && pp.blend && pp.blend !== 'source-over') add(i, tx`${at(i)}: режим наложения картинки «${pp.name}» — на сайте его нет`);
       if (f.fade && f.fade.opacity != null && f.fade.opacity < 100) add(i, tx`${at(i)}: полупрозрачное затемнение — на сайте цвет будет непрозрачным`);
       if (f.bgFadeMs) add(i, tx`${at(i)}: плавная смена фона — на сайте фон сменится сразу`);
+      if (f.effect && f.effect.keep) add(i, tx`${at(i)}: фильтр «продолжать в следующих кадрах» — на сайте он будет только в этом кадре`);
+      if (f.fade && f.fade.easing) add(i, tx`${at(i)}: плавность затемнения — на сайте затемнение равномерное`);
       if (window.PlayerUtil.effectsOf(f).some((e) => window.PlayerUtil.normTarget(e.target) & window.PlayerUtil.TEXTBOX_BIT)) add(i, tx`${at(i)}: фильтр на окне текста — на сайте его нет`);
       if (pp && pp.fill) add(i, tx`${at(i)}: картинка «${pp.name}» растянута на весь кадр — на сайте она будет своего размера`);
       if (pp && ((pp.opacity != null && Number(pp.opacity) < 100) || Number(pp.fadeInMs) > 0 || Number(pp.fadeOutMs) > 0)) add(i, tx`${at(i)}: прозрачность или плавное появление картинки «${pp.name}» — на сайте её нет`);
@@ -2200,12 +2258,19 @@
       $('playInfo').textContent = tx`Кадр ${i + 1} / ${frames().length}`;
       $('stageHint').classList.toggle('hidden', !App.player.manual);
     });
-    App.player.on('end', () => { $('playInfo').textContent = tx('Готово'); $('stageHint').classList.add('hidden'); setTimeout(() => { if (!App.player.playing) exitFullscreen(); }, 800); });
+    App.player.on('end', () => { if (App.savePending) { App.savePending = false; setTimeout(() => { autosave(); saveSceneNow(); }, 300); } $('playInfo').textContent = tx('Готово'); $('stageHint').classList.add('hidden'); setTimeout(() => { if (!App.player.playing) exitFullscreen(); }, 800); });
     setupMemoryTrim();
     applyFrameFont();
-    $('chkFull').checked = localStorage.getItem('oo.fullPreview') !== '0';
-    $('chkFull').onchange = (e) => localStorage.setItem('oo.fullPreview', e.target.checked ? '1' : '0');
-    App.player.on('stop', () => { $('playInfo').textContent = ''; $('stageHint').classList.add('hidden'); });
+    // на телефоне по умолчанию просмотр в окне (на весь экран — с поворотом экрана — только по галочке)
+    const FULL_KEY = window.api.mobile ? 'oo.fullPreviewMobile' : 'oo.fullPreview';
+    $('chkFull').checked = (localStorage.getItem(FULL_KEY) ?? (window.api.mobile ? '0' : '1')) !== '0';
+    $('chkFull').onchange = (e) => localStorage.setItem(FULL_KEY, e.target.checked ? '1' : '0');
+    // кнопка выхода из просмотра на весь экран (на телефоне без неё было не выйти: «Назад» спрятан жестами)
+    $('stage').appendChild(h('button', { class: 'fs-close', type: 'button', title: tx('Закрыть просмотр (Esc)'), onclick: (e) => { e.stopPropagation(); App.player.stop(); exitFullscreen(); showStill(); } }, tx('✕ Закрыть')));
+    App.player.on('stop', () => {
+      $('playInfo').textContent = ''; $('stageHint').classList.add('hidden');
+      if (App.savePending) { App.savePending = false; setTimeout(() => { autosave(); saveSceneNow(); }, 300); }
+    });
 
     // горячие клавиши по физической клавише (e.code): на русской раскладке e.key у Ctrl+Z — «я», и сочетания не срабатывали
     const isKey = (e, ch) => e.code === 'Key' + ch.toUpperCase() || e.key.toLowerCase() === ch;
@@ -2645,6 +2710,19 @@
       const vertical = /^9:16$/.test(String(App.project.options.aspectRatio || ''));
       window.OOApp.setOrientation(document.fullscreenElement ? (vertical ? 'portrait' : 'landscape') : 'auto');
     });
+    // Приложение ушло в фон (Android: onPause, onTrimMemory): остановить просмотр, сохранить проект и
+    // отпустить кэш картинок и звука — так система реже закрывает приложение в фоне
+    window.__ooPause = (low) => {
+      try {
+        if (App.exporting) return;
+        if (App.player.playing) App.player.stop();
+        if (document.fullscreenElement) exitFullscreen();
+        autosave();
+        if (App.sceneId) saveSceneNow();
+        if (App.trimMemory) App.trimMemory();
+        if (low && App.audio.evictAudio) App.audio.evictAudio(true);
+      } catch (e) { console.warn('pause', e); }
+    };
     // «Назад» на телефоне: меню → окно → полный экран → просмотр; иначе приложение сворачивается
     window.__ooBack = () => {
       const fm = $('fileMenu');
@@ -2689,7 +2767,8 @@
     if (lf) { await openPath(lf); return; }
     try {
       const chk = await window.api.lib.startupCheck();
-      if (chk && chk.removed.length) toast(tx`Убрано из библиотеки ресурсов, чьи файлы удалены с диска: ${chk.removed.length}`, 7000);
+      // при запуске ничего не удаляется — только сообщение
+      if (chk && (chk.missing.length || chk.missingPoses)) toast(tx`Нет файлов на диске: ресурсов — ${chk.missing.length}, поз — ${chk.missingPoses}. Из библиотеки они не удалены; список — Библиотека → «Ещё» → «🩺 Проверить библиотеку»`, 9000);
     } catch (e) { /* */ }
     const offered = await offerLegacyImport();
     if (!offered && !Lib.list('characters').length) showWelcome();

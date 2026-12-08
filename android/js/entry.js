@@ -47,7 +47,7 @@ window.api = {
     upsert: (type, asset) => invoke('lib:upsert', type, asset),
     remove: (type, id) => invoke('lib:remove', type, id),
     removeMany: (type, ids) => invoke('lib:removeMany', type, ids),
-    checkFiles: () => invoke('lib:checkFiles'),
+    checkFiles: (opts) => invoke('lib:checkFiles', opts),
     setPresets: (kind, list) => invoke('lib:setPresets', kind, list),
     startupCheck: () => invoke('lib:startupCheck'),
     newId: () => invoke('lib:newId'),
@@ -70,6 +70,9 @@ window.api = {
     exportZip: (o) => invoke('lib:exportZip', o),
     importBundle: () => invoke('lib:importBundle'),
     localize: () => invoke('lib:localize'),
+    recoverFromFolders: () => invoke('lib:recoverFromFolders'),
+    backups: () => invoke('lib:backups'),
+    restoreBackup: (n) => invoke('lib:restoreBackup', n),
     importZip: (folder) => invoke('lib:importZip', folder),
   },
   download: {

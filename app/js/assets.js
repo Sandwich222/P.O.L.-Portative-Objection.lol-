@@ -405,8 +405,18 @@ class AudioEngine {
       this.buffers.delete(k);
     }
   }
-  playBuffer(buf, volume = 1, { loop = false, loopStart = 0, loopEnd = 0, offset = 0, group = 'sfx', fadeInMs = 0, fadeOutMs = 0 } = {}) {
+  // voice — «голос» (например, 'blip'): новый звук того же голоса гасит прошлый за 8 мс. Иначе бипы букв
+  // (особенно длинные, как печатная машинка) накладывались друг на друга, и сумма давала искажения
+  playBuffer(buf, volume = 1, { loop = false, loopStart = 0, loopEnd = 0, offset = 0, group = 'sfx', fadeInMs = 0, fadeOutMs = 0, voice = null } = {}) {
     if (!buf) return null;
+    if (voice) {
+      this.voices = this.voices || new Map();
+      const prev = this.voices.get(voice);
+      if (prev) {
+        const t = this.ctx.currentTime;
+        try { prev.gain.gain.cancelScheduledValues(t); prev.gain.gain.setValueAtTime(prev.gain.gain.value, t); prev.gain.gain.linearRampToValueAtTime(0, t + 0.008); prev.src.stop(t + 0.01); } catch (e) { /* уже закончился */ }
+      }
+    }
     const src = this.ctx.createBufferSource();
     src.buffer = buf;
     const gain = this.ctx.createGain();
@@ -426,6 +436,7 @@ class AudioEngine {
     }
     src.start(0, offset);
     const node = { src, gain, vol: volume, fadeOut: env.fo };
+    if (voice) { this.voices.set(voice, node); src.addEventListener('ended', () => { if (this.voices.get(voice) === node) this.voices.delete(voice); }); }
     if (group === 'sfx') {
       this.sounds.add(node);
       src.onended = () => this.sounds.delete(node);

@@ -12,6 +12,11 @@ window.OOFS = {
   exists: (p) => fs.existsSync(p),
   stat: (p) => { try { const s = fs.statSync(p); return JSON.stringify({ size: s.isFile() ? s.size : 0, mtimeMs: Math.floor(s.mtimeMs), isDir: s.isDirectory(), isFile: s.isFile() }); } catch (e) { return ''; } },
   readdir: (p) => { try { return JSON.stringify(fs.readdirSync(p)); } catch (e) { return ''; } },
+  listTree: (root, skipTop) => {
+    const skip = new Set(String(skipTop || '').split('\n')); const out = [];
+    const walk = (d, rel) => { let e; try { e = fs.readdirSync(d, { withFileTypes: true }); } catch (x) { return; } for (const k of e) { const r = rel ? rel + '/' + k.name : k.name; if (k.isDirectory()) { if (!(rel === '' && skip.has(k.name))) walk(path.join(d, k.name), r); } else out.push(r); } };
+    walk(root, ''); return out.join('\n');
+  },
   readdirTypes: (p) => { try { return JSON.stringify(fs.readdirSync(p, { withFileTypes: true }).map((d) => [d.name, d.isDirectory()])); } catch (e) { return ''; } },
   mkdirs: (p) => { try { fs.mkdirSync(p, { recursive: true }); return true; } catch (e) { return false; } },
   readText: (p) => { try { return fs.readFileSync(p, 'utf8'); } catch (e) { return null; } },
@@ -75,3 +80,8 @@ window.OOApp = {
   exit: () => log('exit'),
   takeLaunchFile: () => { const f = process.env.OO_LAUNCH_FILE || ''; process.env.OO_LAUNCH_FILE = ''; return f; },
 };
+// подсчёт вызовов моста (для замеров запуска): window.__oofsCounts
+if (process.env.OO_COUNT) {
+  window.__oofsCounts = {}; window.__oofsT0 = Date.now(); window.__oofsLog = [];
+  for (const [k, fn] of Object.entries(window.OOFS)) window.OOFS[k] = (...a) => { window.__oofsCounts[k] = (window.__oofsCounts[k] || 0) + 1; return fn(...a); };
+}

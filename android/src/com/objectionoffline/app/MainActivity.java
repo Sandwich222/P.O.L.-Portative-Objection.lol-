@@ -23,6 +23,8 @@ import android.view.ViewGroup;
 import android.view.Window;
 import android.view.WindowManager;
 import android.webkit.ConsoleMessage;
+import android.webkit.RenderProcessGoneDetail;
+import android.content.ComponentCallbacks2;
 import android.webkit.JavascriptInterface;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
@@ -100,10 +102,18 @@ public class MainActivity extends Activity {
         WebView.setWebContentsDebuggingEnabled(true);
         root = new FrameLayout(this);
         root.setBackgroundColor(Color.parseColor("#15171c"));
+        setContentView(root);
+        createWeb();
+
+        if (savedInstanceState != null) web.restoreState(savedInstanceState);
+        if (web.getUrl() == null) web.loadUrl(START_URL);
+        if (savedInstanceState == null) handleIntent(getIntent());
+    }
+
+    void createWeb() {
         web = new WebView(this);
         web.setBackgroundColor(Color.parseColor("#15171c"));
-        root.addView(web, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-        setContentView(root);
+        root.addView(web, 0, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
         WebSettings s = web.getSettings();
         s.setJavaScriptEnabled(true);
@@ -125,10 +135,20 @@ public class MainActivity extends Activity {
         web.addJavascriptInterface(new AppBridge(), "OOApp");
         web.setWebViewClient(new Client());
         web.setWebChromeClient(new Chrome());
+    }
 
-        if (savedInstanceState != null) web.restoreState(savedInstanceState);
-        if (web.getUrl() == null) web.loadUrl(START_URL);
-        if (savedInstanceState == null) handleIntent(getIntent());
+    // Ушли в другое приложение: остановить просмотр, сохранить проект и отпустить кэш картинок и звука —
+    // чем меньше памяти держит приложение в фоне, тем реже система его закрывает (и при возврате всё грузится заново)
+    @Override
+    protected void onPause() {
+        super.onPause();
+        if (web != null) web.evaluateJavascript("window.__ooPause && window.__ooPause()", null);
+    }
+
+    @Override
+    public void onTrimMemory(int level) {
+        super.onTrimMemory(level);
+        if (web != null && level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) web.evaluateJavascript("window.__ooPause && window.__ooPause(true)", null);
     }
 
     @Override
@@ -301,6 +321,20 @@ public class MainActivity extends Activity {
 
     // ---------- Отдача файлов программы и библиотеки ----------
     class Client extends WebViewClient {
+        // Система закрыла процесс отрисовки WebView (нехватка памяти): без обработки падает всё приложение.
+        // Пересоздаём WebView — проект и выбранный кадр восстановятся из автосохранения.
+        @Override
+        public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
+            Log.w(TAG, "render process gone, crashed=" + detail.didCrash());
+            if (view != web) return true;
+            synchronized (launchLock) { pageReady = false; }
+            root.removeView(web);
+            web.destroy();
+            createWeb();
+            web.loadUrl(START_URL);
+            return true;
+        }
+
         @Override
         public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest req) {
             Uri u = req.getUrl();
@@ -450,6 +484,27 @@ public class MainActivity extends Activity {
             JSONArray a = new JSONArray();
             for (File k : kids) { JSONArray e = new JSONArray(); e.put(k.getName()); e.put(k.isDirectory()); a.put(e); }
             return a.toString();
+        }
+
+        // Все файлы под папкой одним вызовом (пути относительно неё через «/», по строке на файл).
+        // skipTop — папки верхнего уровня, которые не нужны (через «\n»).
+        @JavascriptInterface public String listTree(String root, String skipTop) {
+            java.util.HashSet<String> skip = new java.util.HashSet<>(java.util.Arrays.asList(skipTop == null ? new String[0] : skipTop.split("\n")));
+            StringBuilder sb = new StringBuilder();
+            java.util.ArrayDeque<Object[]> stack = new java.util.ArrayDeque<>();
+            stack.push(new Object[] { new File(root), "" });
+            while (!stack.isEmpty()) {
+                Object[] cur = stack.pop();
+                File[] kids = ((File) cur[0]).listFiles();
+                if (kids == null) continue;
+                String rel = (String) cur[1];
+                for (File k : kids) {
+                    String r = rel.isEmpty() ? k.getName() : rel + "/" + k.getName();
+                    if (k.isDirectory()) { if (!(rel.isEmpty() && skip.contains(k.getName()))) stack.push(new Object[] { k, r }); }
+                    else { if (sb.length() > 0) sb.append('\n'); sb.append(r); }
+                }
+            }
+            return sb.toString();
         }
 
         @JavascriptInterface public boolean mkdirs(String p) { File f = new File(p); return f.isDirectory() || f.mkdirs(); }

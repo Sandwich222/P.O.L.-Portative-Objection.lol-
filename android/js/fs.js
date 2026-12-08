@@ -36,6 +36,13 @@ export function readdirSync(p, opts) {
   return JSON.parse(r);
 }
 
+// Все файлы под папкой (относительные пути через «/») одним вызовом моста — см. storage.buildFileIndex
+export function listTreeSync(root, skipTop) {
+  if (typeof FS().listTree !== 'function') return null;
+  const r = FS().listTree(S(root), (skipTop || []).join('\n'));
+  return r ? r.split('\n') : [];
+}
+
 export function readFileSync(p, opts) {
   const enc = encOf(opts);
   if (enc === 'utf8' || enc === 'utf-8') {
@@ -142,6 +149,6 @@ export const promises = {
 export function __ooUnzip(zip, dest) { const r = FS().unzip(S(zip), S(dest)); return r === 'ok' ? true : r; }
 export function __ooHead(p, n) { const b = FS().head ? FS().head(S(p), n) : null; return b == null ? null : Buffer.from(b, 'base64'); }
 export default {
-  existsSync, statSync, lstatSync, readdirSync, readFileSync, writeFileSync, appendFileSync, mkdirSync, renameSync,
+  existsSync, statSync, lstatSync, readdirSync, listTreeSync, readFileSync, writeFileSync, appendFileSync, mkdirSync, renameSync,
   copyFileSync, unlinkSync, rmSync, rmdirSync, createReadStream, promises, __ooUnzip, __ooHead,
 };

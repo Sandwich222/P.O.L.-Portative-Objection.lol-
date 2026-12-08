@@ -112,7 +112,7 @@
     t() { return this.player.now() / 1000; }
     resume() { return Promise.resolve(); }
     buffer(url) { return this.real.buffer(url); }
-    playBuffer(buf, volume = 1) { if (buf) this.events.push({ t: this.t(), type: 'sfx', buf, vol: volume }); return null; }
+    playBuffer(buf, volume = 1, opts = {}) { if (buf) this.events.push({ t: this.t(), type: 'sfx', buf, vol: volume, voice: opts.voice || null }); return null; }
     playSound(url, volume = 100, fades = {}) { if (url) this.events.push({ t: this.t(), type: 'sfx', url, vol: volume / 100, fadeInMs: fades.fadeInMs || 0, fadeOutMs: fades.fadeOutMs || 0 }); return Promise.resolve(); }
     stopSounds() { this.events.push({ t: this.t(), type: 'sfx_stop' }); }
     fadeOutSounds(ms = 1500) { this.events.push({ t: this.t(), type: 'sfx_fadeout', ms }); }
@@ -148,12 +148,19 @@
     const music = []; // {buf, t, end, vol, loop, env:[[t,g]]}
     let cur = null;
     const endMusic = (t) => { if (cur) { cur.end = Math.min(cur.end, t); cur = null; } };
+    const voices = new Map(); // как в AudioEngine.playBuffer: новый звук того же голоса гасит прошлый за 8 мс
     for (const e of events) {
       const t = Math.max(0, e.t);
       if (e.type === 'sfx') {
         if (e.buf) {
           const env = window.Assets.soundEnvelope(e.buf.duration, e.fadeInMs, e.fadeOutMs);
-          sfx.push({ buf: e.buf, t, end: t + e.buf.duration, vol: e.vol * sfxVol, fi: env.fi, fo: env.fo, cut: null });
+          const x = { buf: e.buf, t, end: t + e.buf.duration, vol: e.vol * sfxVol, fi: env.fi, fo: env.fo, cut: null };
+          if (e.voice) {
+            const prev = voices.get(e.voice);
+            if (prev && prev.end > t) { if (!prev.cut || t < prev.cut.t) prev.cut = { t, d: 0.008 }; prev.end = Math.min(prev.end, t + 0.008); }
+            voices.set(e.voice, x);
+          }
+          sfx.push(x);
         }
       } else if (e.type === 'sfx_stop' || e.type === 'sfx_fadeout') {
         // остановка: звук с угасанием гаснет плавно (как и при [#bgsfo]), остальные обрываются

@@ -273,6 +273,9 @@ details.tb-sec > summary { cursor: pointer; font-weight: 600; padding: 2px 0; }
 #stage:fullscreen { width: 100vw; height: 100vh; background: #000; cursor: default; }
 #stage:fullscreen canvas { width: 100vw; height: 100vh; max-height: none; object-fit: contain; }
 #stage:fullscreen #stageHint { font-size: 18px; }
+#stage .fs-close { display: none; position: absolute; top: 10px; right: 10px; z-index: 5; padding: 8px 14px; border: 0; border-radius: 8px; background: rgba(0, 0, 0, .55); color: #fff; font-size: 16px; cursor: pointer; }
+#stage:fullscreen .fs-close { display: block; }
+#stage:fullscreen .fs-close:hover { background: rgba(0, 0, 0, .8); }
 /* 0.1.3: в 9:16 предпросмотр текстбокса был выше экрана и окно не прокручивалось */
 .tb-editor .tb-stage { width: fit-content; max-width: 100%; margin: 0 auto; }
 .tb-editor .tb-preview { width: auto; max-width: 100%; max-height: 52vh; }
@@ -362,7 +365,12 @@ body.mobile kbd { display: none; }
   body.mobile .row { flex-wrap: wrap; }
   body.mobile .row > * { flex: 1 1 140px; }
   body.mobile .dropdown { left: 4px !important; right: 4px; min-width: 0; max-width: calc(100vw - 8px); max-height: 80vh; overflow-y: auto; }
-  body.mobile .dropdown button { padding: 11px 10px; }
+  body.mobile .dropdown button { padding: 9px 10px; font-size: 14px; }
+  body.mobile .dropdown kbd { display: none; }
+  /* меню тегов в кадре: две колонки, компактно (см. popMenu) */
+  body.mobile .dropdown.compact { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 2px; padding: 4px; }
+  body.mobile .dropdown.compact button { padding: 7px 8px; font-size: 13.5px; line-height: 1.25; }
+  body.mobile .dropdown.compact hr { grid-column: 1 / -1; margin: 2px 0; }
   /* окна — на весь экран */
   body.mobile .modal-wrap { align-items: stretch; }
   body.mobile .modal, body.mobile .modal.wide { width: 100vw; max-width: 100vw; height: 100%; max-height: 100%; border-radius: 0; border: 0; }
@@ -405,3 +413,10 @@ body.mobile kbd { display: none; }
 .picker-row { display: flex; gap: 6px; align-items: stretch; }
 .picker-row .picker-btn { flex: 1; min-width: 0; }
 .thumb .tb-fx { position: absolute; inset: 0; pointer-events: none; }
+
+/* выбор плавности: график кривой и описание */
+.ease-field .picker-line select { flex: 1; min-width: 0; }
+.ease-curve { width: 64px; height: 52px; flex: none; }
+.ease-curve .ease-box { fill: rgba(255,255,255,.04); stroke: var(--line); stroke-width: 1; }
+.ease-curve .ease-line { fill: none; stroke: var(--accent, #2bb3a3); stroke-width: 2.2; stroke-linejoin: round; }
+.ease-desc { margin-top: 2px; }

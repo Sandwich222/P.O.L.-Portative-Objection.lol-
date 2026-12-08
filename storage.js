@@ -267,39 +267,106 @@ async function stageBuffer(buf, name, kind = 'dl') {
 
 // ---------- проверка: файлы ресурсов удалены вручную (например, в проводнике) ----------
 // Убирает из библиотеки ресурсы, у которых не осталось нужных файлов; у персонажей — позы без картинок.
-// Файлы, перенесённые «раскладкой» (organizeAsset), если программу закрыли до сохранения library.json:
-// ссылка ещё на старое место, а файл уже лежит там, куда его кладёт plan(). Ссылка исправляется,
-// чтобы checkFiles не убрал такие позы и ресурсы.
-function recoverMoved() {
-  const lib = st.lib;
-  const moved = new Map();
-  for (const t of TYPES) {
-    for (const a of lib[t] || []) {
-      let items;
-      try { items = plan(t, a); } catch (e) { continue; }
-      for (const [o, k, base] of items) {
-        const src = o[k];
-        if (!isLocal(src) || /^system\//i.test(src) || fs.existsSync(abs(src))) continue;
-        const ext = extOf(src);
-        for (let n = 1; n <= 30; n++) {
-          const cand = n === 1 ? base + ext : `${base} (${n})${ext}`;
-          if (fs.existsSync(abs(cand))) { moved.set(src.toLowerCase(), cand); o[k] = cand; break; }
-        }
+// ---------- какие файлы есть на диске ----------
+// Один проход по папкам библиотеки вместо проверки каждого файла: при 25 000 файлов проверка по одному
+// шла ~100 000 вызовов (на телефоне каждый — вызов моста в Java, отсюда запуск по 30–40 с).
+const SKIP_TOP = new Set(['.cache', '.trash', 'Scenes', 'thumbs']);
+const CASE_INSENSITIVE = process.platform === 'win32' || process.platform === 'darwin';
+function buildFileIndex() {
+  const exact = new Set();
+  const lower = new Map();
+  const add = (r) => { exact.add(r); const l = r.toLowerCase(); if (!lower.has(l)) lower.set(l, r); };
+  // Android: весь список одним вызовом моста
+  const list = typeof fs.listTreeSync === 'function' ? fs.listTreeSync(st.dir, [...SKIP_TOP]) : null;
+  if (list) {
+    for (const r of list) add(r);
+  } else {
+    const walk = (dirAbs, rel) => {
+      let ents;
+      try { ents = fs.readdirSync(dirAbs, { withFileTypes: true }); } catch (e) { return; }
+      for (const d of ents) {
+        const r = rel ? rel + '/' + d.name : d.name;
+        if (d.isDirectory()) { if (!rel && SKIP_TOP.has(d.name)) continue; walk(path.join(dirAbs, d.name), r); } else add(r);
       }
-    }
+    };
+    walk(st.dir, '');
   }
-  for (const [u, v] of Object.entries(lib.urlMap)) { const nv = moved.get(String(v).toLowerCase()); if (nv) lib.urlMap[u] = nv; }
-  return moved.size;
+  return {
+    exact, lower,
+    has: (rel) => exact.has(rel) || (CASE_INSENSITIVE && lower.has(rel.toLowerCase())),
+    // тот же файл с другим регистром букв (библиотеку перенесли с Windows на телефон или Linux)
+    real: (rel) => lower.get(rel.toLowerCase()) || null,
+  };
 }
 
-function checkFiles() {
+// Файлы, перенесённые «раскладкой» (organizeAsset), если программу закрыли до сохранения library.json:
+// ссылка ещё на старое место, а файл уже лежит там, куда его кладёт plan(). Ссылка исправляется.
+function recoverAsset(type, a, idx, moved) {
+  let n = 0;
+  let items;
+  try { items = plan(type, a); } catch (e) { return 0; }
+  for (const [o, k, base] of items) {
+    const src = o[k];
+    if (!isLocal(src) || /^system\//i.test(src) || idx.has(src)) continue;
+    const ext = extOf(src);
+    for (let i = 1; i <= 30; i++) {
+      const cand = i === 1 ? base + ext : `${base} (${i})${ext}`;
+      const real = idx.has(cand) ? cand : idx.real(cand);
+      if (real) { moved.set(src.toLowerCase(), real); o[k] = real; n++; break; }
+    }
+  }
+  return n;
+}
+
+// Проверка файлов библиотеки.
+// По умолчанию (и при запуске) НИЧЕГО НЕ УДАЛЯЕТ: только чинит ссылки (регистр букв, перенесённые файлы)
+// и сообщает, у каких ресурсов нет файлов. Убрать их — только по подтверждению (apply: true).
+// Раньше ресурсы без файлов убирались сами при запуске — так можно было потерять сотни ресурсов из-за
+// временно недоступных или перенесённых файлов.
+function checkFiles(opts = {}) {
   const lib = st.lib;
-  const recovered = recoverMoved();
+  const idx = buildFileIndex();
+  const moved = new Map();
+  let recovered = 0;
+  for (const t of TYPES) {
+    for (const a of lib[t] || []) {
+      let missing = false;
+      for (const [o, k] of urlRefs(t, a)) {
+        const v = o[k];
+        if (!isLocal(v) || idx.has(v)) continue;
+        const real = idx.real(v);
+        if (real) { o[k] = real; recovered++; continue; }
+        if (!/^system\//i.test(v)) missing = true;
+      }
+      if (missing) recovered += recoverAsset(t, a, idx, moved);
+    }
+  }
+  for (const [u, v] of Object.entries(lib.urlMap)) {
+    const nv = moved.get(String(v).toLowerCase()) || (!idx.has(v) && idx.real(v));
+    if (nv) lib.urlMap[u] = nv;
+  }
   if (recovered) saveNow();
-  const gone = (u) => isLocal(u) && !fs.existsSync(abs(u));
+
+  const gone = (u) => isLocal(u) && !idx.has(u);
+  const missing = [];
+  let missingPoses = 0;
+  for (const t of TYPES) {
+    for (const a of lib[t] || []) {
+      if (t === 'characters') {
+        const poses = (a.poses || []).filter((p) => gone(p.idleImageUrl) && gone(p.speakImageUrl || p.idleImageUrl)).length;
+        if (poses && poses === (a.poses || []).length) missing.push({ type: t, id: a.id, name: a.name });
+        else missingPoses += poses;
+      } else if (gone(a.url)) missing.push({ type: t, id: a.id, name: a.name });
+    }
+  }
+  const total = TYPES.reduce((n, t) => n + (lib[t] || []).length, 0);
+  if (!opts.apply) return { missing, missingPoses, recovered, total, removed: [], fixedPoses: 0 };
+
+  // убрать (только по подтверждению пользователя); перед этим — копия library.json
+  backupLibrary(true);
   const removed = [];
   let fixedPoses = 0;
-  for (const [u, v] of Object.entries(lib.urlMap)) if (!fs.existsSync(abs(v))) delete lib.urlMap[u];
+  for (const [u, v] of Object.entries(lib.urlMap)) if (!idx.has(v)) delete lib.urlMap[u];
   for (const t of TYPES) {
     lib[t] = lib[t].filter((a) => {
       if (t === 'characters') {
@@ -323,8 +390,21 @@ function checkFiles() {
       return true;
     });
   }
-  if (removed.length || fixedPoses) saveNow();
-  return { removed, fixedPoses, recovered };
+  saveNow();
+  return { missing: [], missingPoses: 0, recovered, total, removed, fixedPoses };
+}
+
+// Копии library.json: library.json.bak1 (свежая) … bak3. При запуске — не чаще раза в 12 часов;
+// перед удалением ресурсов по «Проверить библиотеку» — всегда.
+function backupLibrary(force) {
+  try {
+    if (!st.file || !fs.existsSync(st.file)) return false;
+    const b1 = st.file + '.bak1';
+    if (!force && fs.existsSync(b1) && Date.now() - fs.statSync(b1).mtimeMs < 12 * 3600e3) return false;
+    for (let i = 2; i >= 1; i--) if (fs.existsSync(`${st.file}.bak${i}`)) fs.renameSync(`${st.file}.bak${i}`, `${st.file}.bak${i + 1}`);
+    fs.copyFileSync(st.file, b1);
+    return true;
+  } catch (e) { return false; }
 }
 
 // ---------- переход со старой раскладки (files/<хеш>) и уборка ----------
@@ -468,5 +548,5 @@ function findLegacyLibraries(exeDir) {
 
 module.exports = { restoreTrash, clearTrash,
   TYPES, TYPE_DIR, st, isLocal, abs, safeName, load, saveNow, saveSoon, urlRefs, organizeAsset, organizeAll,
-  removeAssetFiles, checkFiles, systemRel, stageBuffer, collectGarbage, importLegacy, findLegacyLibraries, moveFile, LAYOUT,
+  removeAssetFiles, checkFiles, backupLibrary, buildFileIndex, systemRel, stageBuffer, collectGarbage, importLegacy, findLegacyLibraries, moveFile, LAYOUT,
 };

@@ -289,6 +289,30 @@
       this.setSize(Math.round(H * ar), H);
     }
 
+    // Фильтр кадра: свой; если своего нет — тот, что продолжается с прошлых кадров (галочка «Продолжать
+    // в следующих кадрах» у основного фильтра), пока не встретится кадр со своим фильтром или «снять здесь».
+    // Тот же набор — тот же sig: фильтр не начинается заново (плавное наложение не повторяется, зерно идёт дальше).
+    filterAt(i) {
+      for (let j = i; j >= 0 && j > i - 5000; j--) {
+        const f = this.frames[j];
+        if (!f) return null;
+        const set = filterSet(f);
+        if (set) return j === i || (f.effect && f.effect.keep) ? set : null;
+        if (f.effectStop) return null;
+      }
+      return null;
+    }
+    // откуда фильтр кадра (номер кадра со своим фильтром) — для подсказки в редакторе
+    filterSource(i) {
+      for (let j = i; j >= 0 && j > i - 5000; j--) {
+        const f = this.frames[j];
+        if (!f) return -1;
+        if (effectsOf(f).length) return j === i || (f.effect && f.effect.keep) ? j : -1;
+        if (f.effectStop) return -1;
+      }
+      return -1;
+    }
+
     resetState() {
       if (this.state) for (const x of this.state.presetPopups || []) if (x.img) ImageCache.sticky.delete(x.img);
       this.state = {
@@ -812,21 +836,24 @@
       }
 
       // персонаж
+      // положение панорамы прошлого фона — для плавной смены фона (иначе широкий прошлый фон сжимался до ширины кадра)
+      const prevView = st.bg && st.bg.wide ? this.wideView() : null;
       if (!panDone) st.view = st.bgLeft;
       this.settleCharFades(i);
       // плавная смена фона: прошлый фон гаснет поверх нового
       const bgFade = Math.max(0, Number(f.bgFadeMs) || 0);
       if (bgFade > 0 && st.bg && st.bg.img && scene.bg && scene.bg.img && st.bg.img !== scene.bg.img) {
-        const old = { bg: st.bg, k: 1 };
+        const old = { bg: st.bg, k: 1, view: prevView };
         st.bgOld = old;
-        this.animate(bgFade, (t) => { old.k = 1 - t; if (t >= 1 && st.bgOld === old) st.bgOld = null; }, s).catch(() => { if (st.bgOld === old) st.bgOld = null; });
+        const bgEase = easingFn(f.bgFadeEasing);
+        this.animate(bgFade, (t) => { old.k = 1 - bgEase(t); if (t >= 1 && st.bgOld === old) st.bgOld = null; }, s).catch(() => { if (st.bgOld === old) st.bgOld = null; });
       } else st.bgOld = null;
       st.bg = scene.bg;
       st.chars = scene.chars;
       st.charOpacity = f.charOpacity != null && f.charOpacity !== '' && Number(f.charOpacity) < 100 ? Math.max(0, Number(f.charOpacity)) / 100 : null;
       st.frameEvSide = f.evidenceSide === 'left' || f.evidenceSide === 'right' ? f.evidenceSide : null;
       st.wideSpot = this.wideSpotFor(f, scene.chars);
-      this.applyFilter(filterSet(f), s);
+      this.applyFilter(this.filterAt(i), s);
       const pp = f.popupId ? Lib.get('popups', f.popupId) : null;
       if (!(pp && st.popup && st.popup.asset.id === pp.id)) {
         // старая картинка с плавным исчезновением гаснет поверх сцены, пока появляется новая
@@ -865,10 +892,14 @@
       await this.runDelayedActions(f, s);
 
       // текст
+      // команды в самом начале текста (вспышка, тряска, звук, музыка…) — сразу, до паузы перед текстом, как на сайте
+      // (раньше вспышка «[#f]Возражение!» срабатывала через 300 мс после смены кадра)
+      let lead = 0;
+      while (lead < tokens.length && tokens[lead].type === 'cmd' && tokens[lead].cmd !== 'pause') { this.check(s); await this.runCommand(tokens[lead], s); lead++; }
       if (plain.length > 0) await this.sleep(this.textDelay(), s);
       // «Говорят все в паре» (своё): губами шевелят все участники, говорящий — первым (его громкость «бипа»)
       const talkers = f.pairAllTalk && f.pair ? [...mains, ...st.chars.filter((c) => !c.isMain)] : mains;
-      await this.typeText(tokens, { s, mains: talkers, name: this.nameFor(f), nameColor: this.nameColorFor(f), speakEnabled: talksFor(f, plain), blipUrl: this.blipFor(f, mainChar), muted: (f.actions || []).some((a) => a.actionId === 5) });
+      await this.typeText(lead ? tokens.slice(lead) : tokens, { s, mains: talkers, name: this.nameFor(f), nameColor: this.nameColorFor(f), speakEnabled: talksFor(f, plain), blipUrl: this.blipFor(f, mainChar), muted: (f.actions || []).some((a) => a.actionId === 5) });
       for (const m of talkers) m.talking = false;
 
       // анимация «в конце текста»
@@ -908,7 +939,8 @@
           const from = type === 'fadeIn' ? 0 : 1;
           const to = 1 - from;
           st.charAlpha[slot] = from;
-          this.animate(dur, (t) => { st.charAlpha[slot] = from + (to - from) * t; }, s).catch(() => {});
+          const ease = easingFn(fade.easing);
+          this.animate(dur, (t) => { st.charAlpha[slot] = from + (to - from) * ease(t); }, s).catch(() => {});
         }
         return;
       }
@@ -916,7 +948,8 @@
       const ov = { target: fade.target || 'everything', color: fade.color || '#000', max: fadeMax(fade), a: type === 'fadeIn' ? 1 : 0 };
       st.overlay = ov;
       const from = ov.a; const to = 1 - from;
-      this.animate(dur, (t) => { ov.a = from + (to - from) * t; }, s).catch(() => {});
+      const ease = easingFn(fade.easing);
+      this.animate(dur, (t) => { ov.a = from + (to - from) * ease(t); }, s).catch(() => {});
     }
 
     // Половина «затемнения и проявления» (заданного в прошлом кадре): 'out' — в цвет, 'in' — из цвета
@@ -928,13 +961,15 @@
         const slots = [];
         for (let slot = 2; slot <= MAX_SLOT; slot <<= 1) if (bits & slot) slots.push(slot);
         const from = Object.fromEntries(slots.map((k) => [k, dir === 'out' ? (st.charAlpha[k] ?? 1) : 0]));
-        await this.animate(dur, (t) => { for (const k of slots) st.charAlpha[k] = dir === 'out' ? from[k] * (1 - t) : t; }, s);
+        const ease = easingFn(fade.easing);
+        await this.animate(dur, (t) => { t = ease(t); for (const k of slots) st.charAlpha[k] = dir === 'out' ? from[k] * (1 - t) : t; }, s);
         return;
       }
       if (dir === 'out' && dur > 0 && fade.target !== 'scene') st.box.visible = false;
       const ov = { target: fade.target || 'everything', color: fade.color || '#000', max: fadeMax(fade), a: dir === 'out' ? 0 : 1 };
       st.overlay = ov;
-      await this.animate(dur, (t) => { ov.a = dir === 'out' ? t : 1 - t; }, s);
+      const ease = easingFn(fade.easing);
+      await this.animate(dur, (t) => { t = ease(t); ov.a = dir === 'out' ? t : 1 - t; }, s);
     }
 
     // Действия кадра, которые выполняются перед текстом: всплывающие картинки
@@ -1126,7 +1161,7 @@
             if (!/\s/.test(ch)) {
               if (speakEnabled) { setTalking(true); this.state.talkingUntil = this.now() + Math.max(80, this.curSpeed * 2.5); }
               const n = this.now();
-              if (n - lastBlip >= this.curBlip && blipBuf) { this.audio.playBuffer(blipBuf, 0.6 * blipVol); lastBlip = n; }
+              if (n - lastBlip >= this.curBlip && blipBuf) { this.audio.playBuffer(blipBuf, 0.6 * blipVol, { voice: 'blip' }); lastBlip = n; }
             }
             t += this.curSpeed;
             await this.sleepUntil(t, s);
@@ -1294,7 +1329,7 @@
         layer(1, () => this.drawBgLayer(st.bg.img, st.bg, now));
       }
       const bgOld = st.bgOld && st.bgOld.k > 0 && st.bgOld.bg.img ? st.bgOld : null;
-      if (bgOld) { g.globalAlpha = bgOld.k; layer(1, () => this.drawBgLayer(bgOld.bg.img, bgOld.bg, now)); g.globalAlpha = 1; }
+      if (bgOld) { g.globalAlpha = bgOld.k; layer(1, () => this.drawBgLayer(bgOld.bg.img, bgOld.bg, now, bgOld.view)); g.globalAlpha = 1; }
       if (ov && ov.target === 'background') drawOverlay(false);
       // персонажи
       const talking = now < st.talkingUntil;
@@ -1318,7 +1353,7 @@
         layer(1, () => this.drawBgLayer(st.bg.desk, st.bg, now));
         g.globalAlpha = 1;
       }
-      if (bgOld && bgOld.bg.desk) { g.globalAlpha = bgOld.k; layer(1, () => this.drawBgLayer(bgOld.bg.desk, bgOld.bg, now)); g.globalAlpha = 1; }
+      if (bgOld && bgOld.bg.desk) { g.globalAlpha = bgOld.k; layer(1, () => this.drawBgLayer(bgOld.bg.desk, bgOld.bg, now, bgOld.view)); g.globalAlpha = 1; }
       if (ov && ov.target === 'scene') drawOverlay(false);
       g.restore();
 
@@ -1660,13 +1695,14 @@
       return (this.H * (Number(pct) || 0)) / 100;
     }
 
-    drawBgLayer(img, bg, now) {
+    // view — своё положение панорамы (прошлый фон при плавной смене), иначе — по текущему фону
+    drawBgLayer(img, bg, now, view) {
       const g = this.g;
       const { H } = this;
       const { x: SX, w: W } = this.stage();
       const bmp = img.frameAt(now, true);
       if (!bmp || !bmp.width) return;
-      const v = bg.wide ? this.wideView() : null;
+      const v = view || (bg.wide ? this.wideView() : null);
       const w = v && v.wide ? v.pw : W;
       g.save();
       g.translate(SX + (v ? v.ox : 0), 0);
@@ -2223,7 +2259,7 @@
       st.wideSpot = this.wideSpotFor(f, scene.chars);
       if (f.transition && f.transition.left != null) st.bgLeft = Number(f.transition.left) || 0;
       st.view = st.bgLeft;
-      st.filter = filterSet(f);
+      st.filter = this.filterAt(i);
       st.filterK = 1;
       st.popupOut = null;
       st.popup = pp ? { asset: pp, img: ppImg, start: this.now(), shownAt: -1e9, fx: popupFx(pp, f) } : null;
@@ -2287,5 +2323,5 @@
     for (const e of effectsOf(f)) { if (!(normTarget(e.target) & bit) || POST_TYPES.includes(e.type)) continue; const c = cssOne(e, 1, sc); if (c) css.push(c); }
     return css.join(' ');
   }
-  window.PlayerUtil = { TEXTBOX_BIT, BLENDS, POST_TYPES, effectsOf, layerCss, aspectOf, computeBackgrounds, sceneCharacters, applyAlias, findPair, POPUPS, MAX_PAIR, ALL_CHARS, normTarget, pairLimit, guessDesign, DESIGN_ASPECTS };
+  window.PlayerUtil = { easingFn, EASING_IDS: Object.keys(EASINGS), TEXTBOX_BIT, BLENDS, POST_TYPES, effectsOf, layerCss, aspectOf, computeBackgrounds, sceneCharacters, applyAlias, findPair, POPUPS, MAX_PAIR, ALL_CHARS, normTarget, pairLimit, guessDesign, DESIGN_ASPECTS };
 })();

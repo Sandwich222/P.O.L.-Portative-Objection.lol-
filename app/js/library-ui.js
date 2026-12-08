@@ -873,11 +873,47 @@
         toast(r.files ? tx`Готово: файлов — ${r.files}, ресурсов — ${r.assets}` : tx('Всё уже лежит в папках своих ресурсов'), 6000);
         renderList(); if (draft) { draft = JSON.parse(JSON.stringify(getFor(tab, draft.id) || draft)); renderEditor(); }
       } } : null,
-      { label: tx('🩺 Проверить библиотеку (убрать ресурсы без файлов)'), fn: async () => {
-        const r = await window.api.lib.checkFiles();
+      { label: tx('🩺 Проверить библиотеку (ресурсы без файлов)'), fn: async () => {
+        // сначала только проверка; убрать — по подтверждению
+        let r = await window.api.lib.checkFiles();
         await Lib.load();
-        toast(r.removed.length || r.fixedPoses ? tx`Убрано ресурсов: ${r.removed.length}${r.fixedPoses ? tx`, поз без картинок: ${r.fixedPoses}` : ''}` : tx('Всё в порядке: у всех ресурсов есть файлы'), 6000);
+        const fixed = r.recovered ? tx` Исправлено ссылок на файлы: ${r.recovered}.` : '';
+        if (!r.missing.length && !r.missingPoses) { toast(tx('Всё в порядке: у всех ресурсов есть файлы.') + fixed, 6000); renderList(); return; }
+        const LABEL = Object.fromEntries(TABS.map((t) => [t.type, t.label]));
+        const names = r.missing.slice(0, 40).map((m) => `• ${m.name} (${LABEL[m.type] || m.type})`).join('\n') + (r.missing.length > 40 ? tx`\n… и ещё ${r.missing.length - 40}` : '');
+        const big = r.total && r.missing.length > r.total * 0.3;
+        const text = tx`Нет файлов на диске: ресурсов — ${r.missing.length}, поз у других персонажей — ${r.missingPoses}.` + fixed + '\n\n' + names + '\n\n'
+          + (big ? tx('Файлов нет у большой части библиотеки — возможно, папка библиотеки перенесена или диск недоступен. Лучше сначала проверить папку.') + '\n\n' : '')
+          + tx('Убрать их из библиотеки? Перед этим сохраняется копия library.json (library.json.bak1 в папке библиотеки).');
+        if (!(await confirmDialog(text, { ok: tx('Убрать'), danger: true }))) return;
+        r = await window.api.lib.checkFiles({ apply: true });
+        await Lib.load();
+        toast(tx`Убрано ресурсов: ${r.removed.length}${r.fixedPoses ? tx`, поз без картинок: ${r.fixedPoses}` : ''}`, 6000);
         renderTabs(); renderFolders(); renderList(); if (draft && !getFor(tab, draft.id)) { draft = null; renderEditor(); }
+      } },
+      { label: tx('🛟 Найти пропавшие ресурсы по файлам в папках…'), fn: async () => {
+        const ok = await confirmDialog(tx('Если ресурсы пропали из библиотеки, а их файлы остались в папке Customs, их можно собрать заново: персонажи — по папкам поз (idle, talk, звуки, выкрики), фоны, музыка, звуки, улики и картинки — по файлам. Настройки (сдвиги, голос, время звуков поз) не восстанавливаются. Перед этим сохраняется копия library.json.'), { ok: tx('Найти') });
+        if (!ok) return;
+        const r = await window.api.lib.recoverFromFolders();
+        await Lib.load();
+        const a = r.added;
+        toast(r.total ? tx`Возвращено ресурсов: ${r.total} (персонажей — ${a.characters}, фонов — ${a.backgrounds}, музыки — ${a.music}, звуков — ${a.sounds}, улик — ${a.evidence}, картинок — ${a.popups})` : tx('Файлов без ресурсов в папке Customs нет'), 9000);
+        renderTabs(); renderFolders(); renderList();
+      } },
+      { label: tx('🕘 Вернуть библиотеку из копии…'), fn: async () => {
+        const list = await window.api.lib.backups();
+        if (!list.length) { toast(tx('Копий library.json пока нет (они делаются при запуске, не чаще раза в 12 часов)'), 6000); return; }
+        const L = window.Assets.Lib;
+        let pick = null;
+        const m = modal({ title: tx('Вернуть библиотеку из копии'), body: [
+          h('p', { class: 'muted' }, tx('Список ресурсов (library.json) заменяется сохранённой копией; файлы на диске не трогаются. Текущий список сохраняется как library.json.before-restore.')),
+          ...list.map((b) => h('label', { class: 'row', style: { gap: '8px', alignItems: 'center', margin: '6px 0' } }, h('input', { type: 'radio', name: 'bak', onchange: () => { pick = b.n; } }), `${new Date(b.time).toLocaleString()} — ${fmtBytes(b.size)}`)),
+        ], foot: [h('button', { class: 'btn', onclick: () => m.close(false) }, tx('Отмена')), h('button', { class: 'btn danger', onclick: () => m.close(true) }, tx('Вернуть'))] });
+        if (!(await m.done) || !pick) return;
+        await window.api.lib.restoreBackup(pick);
+        await L.load();
+        toast(tx('Библиотека возвращена из копии'), 5000);
+        renderTabs(); renderFolders(); renderList(); draft = null; renderEditor();
       } },
       '-',
       { label: tx('📂 Открыть папку библиотеки на диске'), fn: () => window.api.lib.openFolder() },
