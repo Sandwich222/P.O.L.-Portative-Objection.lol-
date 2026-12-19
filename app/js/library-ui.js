@@ -615,10 +615,17 @@
     pl.previewRev = 0;
     let showName = true;
     let center = false;
-    const sample = window.Tags.parseText(tx('Обычный текст, [#/r]красный[/#], [#/g]зелёный[/#] и [#/b]синий[/#] цвет. Длинная реплика, чтобы проверить переносы строк и сколько их помещается в окно.'));
-    const chars = [];
-    for (const t of sample) if (t.type === 'text') for (const c of t.text) chars.push({ ch: c, color: t.color, fmt: t.fmt });
-    const setBox = () => { pl.state.box = { visible: true, name: showName ? tx('Феникс') : '', chars, shown: chars.length, center, layout: null }; };
+    // образец текста и имени для предпросмотра — свой (с тегами цвета), запоминается
+    const DEF_SAMPLE = tx('Обычный текст, [#/r]красный[/#], [#/g]зелёный[/#] и [#/b]синий[/#] цвет. Длинная реплика, чтобы проверить переносы строк и сколько их помещается в окно.');
+    let sampleText = localStorage.getItem('oo.tbSample') || DEF_SAMPLE;
+    let sampleName = localStorage.getItem('oo.tbSampleName') || tx('Феникс');
+    let chars = [];
+    const parseSample = () => {
+      chars = [];
+      for (const t of window.Tags.parseText(sampleText)) if (t.type === 'text') for (const c of t.text) chars.push({ ch: c, color: t.color, fmt: t.fmt });
+    };
+    parseSample();
+    const setBox = () => { pl.state.box = { visible: true, name: showName ? sampleName : '', chars, shown: chars.length, center, layout: null }; };
     setBox();
     const bgA = Lib.list('backgrounds')[0];
     if (bgA) window.Assets.ImageCache.get(bgA.url, 540).then((img) => { if (img) pl.state.bg = { img, desk: null, wide: false, flipped: false }; });
@@ -739,7 +746,12 @@
           chk(tx('Текст по центру (действие «по центру»)'), false, (v) => { center = v; refresh(); }),
           (wholeChk = h('span', { style: { display: 'none' }, title: tx('Показать вертикальную картинку посередине кадра 16:9 — видно рамки, которые выходят за картинку') },
             chk(tx('Весь кадр 16:9'), wholeFrame, (v) => { wholeFrame = v; localStorage.setItem('oo.tbWholeFrame', v ? '1' : '0'); fitAspect(); placeAreas(); }))),
-          ro ? null : h('span', { class: 'muted' }, tx('Рамки можно двигать мышью')))),
+          ro ? null : h('span', { class: 'muted' }, tx('Рамки можно двигать мышью'))),
+        h('div', { class: 'row tb-sample' },
+          h('div', { class: 'field', style: { flex: 3 } }, h('label', null, tx('Образец текста (только для предпросмотра, теги цвета работают)')),
+            h('textarea', { class: 'input', rows: 2, value: sampleText, oninput: (e) => { sampleText = e.target.value || DEF_SAMPLE; try { localStorage.setItem('oo.tbSample', e.target.value); } catch (er) { /* */ } parseSample(); setBox(); refresh(); } })),
+          h('div', { class: 'field', style: { flex: 1 } }, h('label', null, tx('Имя')),
+            h('input', { class: 'input', value: sampleName, oninput: (e) => { sampleName = e.target.value; try { localStorage.setItem('oo.tbSampleName', e.target.value); } catch (er) { /* */ } setBox(); refresh(); } })))),
       ro ? null : h('div', { class: 'field' }, h('label', null, tx('Название')), txt(a.name, (v) => { a.name = v; })),
       ro ? null : sec(tx('Картинки'), !a.url,
         h('div', { class: 'note' }, tx('Картинки окна и таблички — во весь кадр, с прозрачностью (как на objection.lol, например 1920×1080; для вертикального видео — 1080×1920 или середина горизонтальной). Горизонтальная картинка с пустыми краями в вертикальном проекте растягивается по высоте, края обрезаются.')),

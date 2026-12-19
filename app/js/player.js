@@ -534,7 +534,8 @@
         chars.push({
           c, pose, entry: sc.entry, isMain: sc.isMain, front: sc.front, slot: sc.slot,
           idle, speak: speak || idle, override: null, overrideStart: 0, start: this.now(),
-          flipped: !!(flipped & sc.slot), src: { idle: pose.idleImageUrl, speak: pose.speakImageUrl || pose.idleImageUrl, h },
+          // отражение: галочка в кадре (бит места) и/или «Отразить» у участника пары (своё) — вместе отменяют друг друга
+          flipped: !!(flipped & sc.slot) !== !!(sc.entry && sc.entry.flip), src: { idle: pose.idleImageUrl, speak: pose.speakImageUrl || pose.idleImageUrl, h },
         });
         this.lastPoses[c.id] = pose.id;
       }
@@ -850,6 +851,12 @@
       } else st.bgOld = null;
       st.bg = scene.bg;
       st.chars = scene.chars;
+      // выезд персонажа из-за края кадра (как в Ace Attorney Investigations) — своё, на сайте такого нет
+      const ent = f.charEnter;
+      if (ent && (ent.from === 'left' || ent.from === 'right') && Number(ent.ms) > 0) {
+        const t0 = this.now();
+        for (const ch of scene.chars) if (ent.who === 'all' || ch.isMain) ch.enter = { from: ent.from, start: t0, ms: Number(ent.ms), ease: easingFn(ent.easing || 'easeOutCubic') };
+      }
       st.charOpacity = f.charOpacity != null && f.charOpacity !== '' && Number(f.charOpacity) < 100 ? Math.max(0, Number(f.charOpacity)) / 100 : null;
       st.frameEvSide = f.evidenceSide === 'left' || f.evidenceSide === 'right' ? f.evidenceSide : null;
       st.wideSpot = this.wideSpotFor(f, scene.chars);
@@ -894,12 +901,19 @@
       // текст
       // команды в самом начале текста (вспышка, тряска, звук, музыка…) — сразу, до паузы перед текстом, как на сайте
       // (раньше вспышка «[#f]Возражение!» срабатывала через 300 мс после смены кадра)
+      // Скорость текста и «бипа» остаются в тексте: печать начинается с обычной скорости, и тег, выполненный
+      // заранее, сбрасывался бы (так в 1.1.5 не работал [#ts…] в начале текста).
       let lead = 0;
-      while (lead < tokens.length && tokens[lead].type === 'cmd' && tokens[lead].cmd !== 'pause') { this.check(s); await this.runCommand(tokens[lead], s); lead++; }
+      const keep = [];
+      while (lead < tokens.length && tokens[lead].type === 'cmd' && tokens[lead].cmd !== 'pause') {
+        const tk = tokens[lead++];
+        if (tk.cmd === 'text_speed' || tk.cmd === 'blip_speed') { keep.push(tk); continue; }
+        this.check(s); await this.runCommand(tk, s);
+      }
       if (plain.length > 0) await this.sleep(this.textDelay(), s);
       // «Говорят все в паре» (своё): губами шевелят все участники, говорящий — первым (его громкость «бипа»)
       const talkers = f.pairAllTalk && f.pair ? [...mains, ...st.chars.filter((c) => !c.isMain)] : mains;
-      await this.typeText(lead ? tokens.slice(lead) : tokens, { s, mains: talkers, name: this.nameFor(f), nameColor: this.nameColorFor(f), speakEnabled: talksFor(f, plain), blipUrl: this.blipFor(f, mainChar), muted: (f.actions || []).some((a) => a.actionId === 5) });
+      await this.typeText(lead ? [...keep, ...tokens.slice(lead)] : tokens, { s, mains: talkers, name: this.nameFor(f), nameColor: this.nameColorFor(f), speakEnabled: talksFor(f, plain), blipUrl: this.blipFor(f, mainChar), muted: (f.actions || []).some((a) => a.actionId === 5) });
       for (const m of talkers) m.talking = false;
 
       // анимация «в конце текста»
@@ -1226,6 +1240,7 @@
     frameSig(now) {
       const st = this.state;
       if (st.shake || st.flash || this.loadingSince) return null;
+      if (st.chars.some((c) => c.enter)) return null; // персонаж выезжает — кадр меняется каждый раз
       const ids = this.bmpIds || (this.bmpIds = new WeakMap());
       const bid = (b) => { if (!b) return 0; let v = ids.get(b); if (!v) { v = (this.bmpSeq = (this.bmpSeq || 0) + 1); ids.set(b, v); } return v; };
       const p = [this.W, this.H];
@@ -1718,6 +1733,15 @@
       const v = this.wideView();
       let { x, y, w, h } = this.charRect(bmp, ch, v.wv);
       x += SX + v.ox + v.spotX;
+      if (ch.enter) {
+        const k = Math.min(1, Math.max(0, (this.now() - ch.enter.start) / ch.enter.ms));
+        if (k >= 1) ch.enter = null;
+        else {
+          // начало — целиком за краем кадра (видимой части сцены)
+          const dx0 = ch.enter.from === 'left' ? SX - w - x : SX + W - x;
+          x += dx0 * (1 - ch.enter.ease(k));
+        }
+      }
       if (ch.flipped) {
         g.save();
         g.translate(x + w, y);

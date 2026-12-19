@@ -67,6 +67,12 @@ contextBridge.exposeInMainWorld('api', {
       return () => ipcRenderer.removeListener('progress', fn);
     },
   },
+  // произвольные файлы: текст кадров, картинка кадра
+  file: {
+    saveText: (o) => ipcRenderer.invoke('file:saveText', o),
+    saveBytes: (o) => ipcRenderer.invoke('file:saveBytes', o),
+    openText: (o) => ipcRenderer.invoke('file:openText', o),
+  },
   project: {
     open: () => ipcRenderer.invoke('project:open'),
     readPath: (p) => ipcRenderer.invoke('project:readPath', p),

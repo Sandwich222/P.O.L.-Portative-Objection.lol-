@@ -89,6 +89,8 @@ kbd { font-size: 11px; color: var(--muted); margin-left: 12px; }
 .frame textarea { flex: 1; resize: vertical; min-height: 58px; border: 0; background: #1a1c21; padding: 6px 9px; outline: none; line-height: 1.4; font-size: var(--frame-font, 13.5px); }
 .frame textarea:focus { background: #1f2229; }
 .frame .meta { font-size: 11.5px; color: var(--muted); padding: 2px 9px 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.frame .frame-comment { display: block; width: calc(100% - 12px); margin: 0 6px 6px; min-height: 26px; resize: vertical; font: inherit; font-size: 12px; background: #fff6c2; color: #4a3d00; border: 1px solid #e6d27a; border-radius: 5px; padding: 3px 6px; }
+.frame .ib.on { color: #e0b400; }
 
 /* правая колонка */
 #stage { position: relative; background: #000; display: flex; align-items: center; justify-content: center; padding: 0; cursor: pointer; }

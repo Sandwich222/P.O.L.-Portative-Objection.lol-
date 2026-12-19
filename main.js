@@ -1292,6 +1292,32 @@ function registerIpc() {
     return readProjectFile(r.filePaths[0]);
   });
   ipcMain.handle('project:readPath', async (e, p) => readProjectFile(p));
+  // текст кадров (перевод) и картинка кадра — в файл и обратно
+  const saveAny = async ({ name, ext, title, filterName, dir }) => {
+    const r = await dialog.showSaveDialog(win, {
+      title: title || tx('Сохранить'),
+      defaultPath: path.join(app.getPath(dir || 'documents'), S.safeName(name || 'file') + '.' + ext),
+      filters: [{ name: filterName || ext.toUpperCase(), extensions: [ext] }],
+    });
+    return r.canceled || !r.filePath ? null : r.filePath;
+  };
+  ipcMain.handle('file:saveText', async (e, o) => {
+    const f = await saveAny({ ext: 'txt', ...o });
+    if (!f) return null;
+    await fsp.writeFile(f, o.text, 'utf8');
+    return { path: f, name: path.basename(f) };
+  });
+  ipcMain.handle('file:saveBytes', async (e, o) => {
+    const f = await saveAny(o);
+    if (!f) return null;
+    await fsp.writeFile(f, Buffer.from(o.data));
+    return { path: f, name: path.basename(f) };
+  });
+  ipcMain.handle('file:openText', async (e, o = {}) => {
+    const r = await dialog.showOpenDialog(win, { title: o.title || tx('Открыть'), filters: [{ name: o.filterName || tx('Текст'), extensions: o.exts || ['txt'] }, { name: tx('Все файлы'), extensions: ['*'] }], properties: ['openFile'] });
+    if (r.canceled || !r.filePaths[0]) return null;
+    return { text: await fsp.readFile(r.filePaths[0], 'utf8'), name: path.basename(r.filePaths[0]), path: r.filePaths[0] };
+  });
   // Ресурсы библиотеки в ZIP без проекта (вся библиотека, папка или выбранные)
   ipcMain.handle('lib:exportZip', async (e, { items, name, includePresets }) => {
     const r = await dialog.showSaveDialog(win, {

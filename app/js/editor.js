@@ -63,7 +63,7 @@
     draw(value || '');
     return h('div', { class: 'ease-field' }, h('div', { class: 'picker-line', style: { alignItems: 'center' } }, sel, svg), desc);
   }
-  App._t = { wrapColor, copyFrames, pasteFrames, moveFramesTo, liteFrame, renderFrames }; // для автотестов
+  App._t = { wrapColor, copyFrames, pasteFrames, moveFramesTo, liteFrame, renderFrames, framesToText, textToFrames, adoptFrames, appendScene, framePng, renderFramePng, setProject: (...a) => setProject(...a) }; // для автотестов
 
   // ---------- Формат проекта ----------
   function uuid() { return crypto.randomUUID(); }
@@ -397,6 +397,25 @@
       ta.setSelectionRange(range[0], range[1]);
     });
     const meta = h('div', { class: 'meta' }, metaText(f));
+    // комментарий к кадру — только для себя, в видео не попадает
+    // поле появляется, только если комментарий есть или нажата 💬
+    const commentBox = h('div', { class: 'frame-comment-wrap' });
+    const openComment = (focus) => {
+      let comment = commentBox.firstChild;
+      if (!comment) {
+        comment = h('textarea', { class: 'frame-comment', spellcheck: 'false', rows: 1, placeholder: tx('Комментарий к кадру (в видео не попадает)'), value: f.comment || '' });
+        comment.addEventListener('focus', () => { comment._undo = false; });
+        comment.addEventListener('input', () => {
+          if (!comment._undo) { pushUndo(); comment._undo = true; }
+          if (comment.value) f.comment = comment.value; else delete f.comment;
+          markDirty();
+        });
+        comment.addEventListener('blur', () => { if (!comment.value) comment.remove(); });
+        commentBox.append(comment);
+      }
+      if (focus) comment.focus();
+    };
+    if (f.comment) openComment(false);
     const card = h('div', { class: 'frame' + (idx === App.sel ? ' sel' : '') + (App.multi.has(idx) ? ' multi' : ''), 'data-idx': idx },
       h('div', { class: 'frame-head' },
         h('span', { class: 'frame-num' }, idx + 1),
@@ -405,6 +424,7 @@
           { label: tx('Копировать кадр полностью'), fn: () => copyFrames(true, idx) },
           '-',
           { label: tx('Дублировать ниже'), fn: () => dupFrame(idx) },
+          { label: tx('📷 Кадр в картинку (PNG)…'), fn: () => framePng(idx) },
           { label: tx('Переместить на позицию…'), fn: async () => {
             const n = await askNumber(tx`Куда переместить кадр ${idx + 1}? (номер, 1–${frames().length})`, idx + 1);
             if (n != null) moveFramesTo(App.multi.has(idx) ? selectedIdxs() : [idx], Math.max(0, Math.min(frames().length, n - 1)) + (n - 1 > idx ? 1 : 0));
@@ -414,11 +434,12 @@
         h('button', { class: 'ib', title: tx('Ниже'), onclick: () => moveFrame(idx, 1) }, '↓'),
         h('div', { class: 'badges' }, badgesFor(f).map((t) => h('span', { class: 'badge' }, t))),
         h('div', { class: 'spacer' }),
+        h('button', { class: 'ib' + (f.comment ? ' on' : ''), title: tx('Комментарий к кадру (в видео не попадает)'), onclick: () => openComment(true) }, '💬'),
         h('button', { class: 'ib', title: tx('Проиграть отсюда'), onclick: () => { select(idx); play(idx); } }, '▶'),
         h('button', { class: 'ib', title: tx('Удалить кадр'), onclick: () => deleteFrame(idx) }, '🗑')),
       h('div', { class: 'frame-body' },
         thumbFor(f, idx),
-        h('div', { class: 'frame-text' }, tagBar(ta, f, idx), ta, meta)));
+        h('div', { class: 'frame-text' }, tagBar(ta, f, idx), ta, meta, commentBox)));
     card.addEventListener('mousedown', (e) => {
       if (e.ctrlKey || e.metaKey || e.shiftKey) return;
       if (e.target === card || e.target.classList.contains('frame-head') || e.target.classList.contains('frame-num')) select(idx);
@@ -641,7 +662,19 @@
         ...[[70, tx('Мельче (70 %)')], [130, tx('Крупнее (130 %)')], [160, tx('Крупно (160 %)')], [200, tx('Очень крупно (200 %)')]].map(([z, l]) => ({ label: l, fn: () => wrapFormat(ta, f, 'sz' + z) })),
         { label: tx('Свой размер…'), fn: async () => { const n = await askNumber(tx('Размер, % от обычного'), 150); if (n) wrapFormat(ta, f, 'sz' + Math.max(20, Math.min(400, Math.round(n)))); } },
       ])),
-      B(tx('⏩ Скорость'), tx('Скорость печати (мс на букву)'), (el) => popMenu(el, [[10, tx('очень быстро')], [20, tx('быстро')], [35, tx('обычно')], [60, tx('медленно')], [100, tx('очень медленно')], [0, tx('мгновенно')]].map(([v, l]) => ({ label: `${l} (${v})`, fn: () => insertAtCursor(ta, f, `[#ts${v}]`) })))),
+      B(tx('⏩ Скорость'), tx('Скорость печати (мс на букву): тег — до конца этого кадра; «с этого кадра и дальше» — для всех следующих кадров'), (el) => {
+        const SPEEDS = [[10, tx('очень быстро')], [20, tx('быстро')], [35, tx('обычно')], [60, tx('медленно')], [100, tx('очень медленно')], [0, tx('мгновенно')]];
+        const cur = (f.actions || []).find((a) => a.actionId === 13);
+        popMenu(el, [
+          ...SPEEDS.map(([v, l]) => ({ label: tx`Тег, до конца кадра: ${l} (${v})`, fn: () => insertAtCursor(ta, f, `[#ts${v}]`) })),
+          { label: tx('Тег, до конца кадра: своя…'), fn: async () => { const n = await askNumber(tx('Скорость, мс на букву (0 — мгновенно)'), 35); if (n != null && n >= 0) insertAtCursor(ta, f, `[#ts${Math.round(n)}]`); } },
+          '-',
+          // действие кадра 13 (как на сайте): скорость по умолчанию для этого и всех следующих кадров
+          ...SPEEDS.map(([v, l]) => ({ label: (cur && Number(cur.actionParam) === v ? '✓ ' : '') + tx`С этого кадра и дальше: ${l} (${v})`, fn: () => setFrameAction(f, 13, v) })),
+          { label: tx('С этого кадра и дальше: своя…'), fn: async () => { const n = await askNumber(tx('Скорость, мс на букву (0 — мгновенно)'), cur ? Number(cur.actionParam) : 35); if (n != null && n >= 0) setFrameAction(f, 13, Math.round(n)); } },
+          cur ? { label: tx('Убрать «с этого кадра и дальше»'), fn: () => setFrameAction(f, 13, null) } : null,
+        ].filter(Boolean));
+      }),
       B(tx('⚡ Вспышка'), tx('Вспышка (цвет по умолчанию — из настроек проекта)'), (el) => {
         const sizes = [['s', tx('Слабая')], ['m', tx('Средняя')], ['l', tx('Сильная')]];
         popMenu(el, sizes.map(([v, l]) => ({ label: l, fn: () => insertAtCursor(ta, f, `[#f${v}]`) }))
@@ -755,10 +788,11 @@
     if (clipN) bar.append(B(tx`Вставить ${clipN} после кадра ${Math.max(...selectedIdxs()) + 1}`, 'Ctrl+V', () => pasteFrames()));
     bar.append(h('div', { class: 'spacer' }));
     if (n) bar.append(B(tx('Выделить все'), 'Ctrl+A', () => { frames().forEach((f, i) => App.multi.add(i)); markMulti(); }), B('✕', tx('Снять выделение (Esc)'), () => clearMulti()));
-    else bar.append(B('✕', tx('Очистить буфер кадров'), () => { App.clip = null; renderSelBar(); }));
+    else bar.append(B('✕', tx('Очистить буфер кадров'), () => { App.clip = null; saveClip(); renderSelBar(); renderFrames(); }));
   }
   // Фон для нескольких кадров и замена фона во всём проекте
-  const bgItems = () => Lib.list('backgrounds').map((a) => ({ id: a.id, name: a.name, thumb: { url: a.url, kind: 'bg' }, sub: sourceLabel(a) }));
+  // список фонов для выбора: встроенные «Линии скорости» + библиотека
+  const bgItems = () => [Lib.bg('speedlines'), ...Lib.list('backgrounds')].map((a) => ({ id: a.id, name: a.name, thumb: { url: a.url, kind: 'bg' }, sub: a.builtin ? tx('Стандартные') : sourceLabel(a), isPreset: !!a.isPreset }));
   async function setBgForFrames(idxs) {
     const r = await pickerDialog({ title: tx`Фон для кадров: ${idxs.length}`, items: bgItems(), type: 'backgrounds', allowNone: true, noneLabel: tx('Авто (фон персонажа)') });
     if (!r) return;
@@ -796,6 +830,11 @@
   function copyFrames(full = true, idx = null) {
     const idxs = idx != null && !App.multi.has(idx) ? [idx] : selectedIdxs();
     App.clip = idxs.map((i) => (full ? JSON.parse(JSON.stringify(frames()[i])) : liteFrame(frames()[i])));
+    // пары и замены имён — на случай вставки в другой проект
+    const pids = new Set(App.clip.map((f) => f.pair && f.pair.id).filter(Boolean));
+    App.clipSrc = { pairs: JSON.parse(JSON.stringify((App.project.pairs || []).filter((p) => pids.has(p.id)))), aliases: JSON.parse(JSON.stringify(App.project.aliases || [])) };
+    App.clipProject = App.project;
+    saveClip();
     renderFrames();
     toast(tx`Скопировано кадров: ${App.clip.length}${full ? '' : tx(' (без текста)')} — «📋 вставить кадр» между кадрами`);
   }
@@ -807,13 +846,16 @@
     if (!App.clip || !App.clip.length) return;
     pushUndo();
     const at = atIdx != null ? atIdx : Math.max(...selectedIdxs()) + 1;
-    const list = App.clip.map(cloneFrame);
+    let list; let res = null;
+    if (App.clipProject === App.project) list = App.clip.map(cloneFrame);
+    else { list = JSON.parse(JSON.stringify(App.clip)); res = adoptFrames(list, App.clipSrc); } // кадры из другого проекта
     frames().splice(at, 0, ...list);
     App.multi = new Set(list.map((f, k) => at + k));
     App.sel = at;
     projectChanged();
     ensureVisible(at);
-    toast(tx`Вставлено кадров: ${list.length}`);
+    toast(tx`Вставлено кадров: ${list.length}` + (res && res.addedPairs ? tx`, пар: ${res.addedPairs}` : ''));
+    if (res) checkMissing(true);
   }
   // Переместить кадры (по порядку) так, чтобы они встали перед позицией `to` (в старых номерах)
   function moveFramesTo(idxs, to) {
@@ -935,6 +977,32 @@
   }
 
   // Изменение кадра из инспектора
+  // правка другого кадра (фильтр, который продолжается из него) — миниатюры всех кадров обновляются
+  function editFrameAt(idx, fn, { rerenderInspector = true } = {}) {
+    pushUndo();
+    const fr = frames()[idx];
+    if (!fr) return;
+    fn(fr);
+    App.player.setProject(App.project);
+    markDirty();
+    renderFrames();
+    if (rerenderInspector) renderInspector();
+    showStill();
+  }
+
+  // действие кадра (скорость текста дальше и т. п.) прямо из карточки кадра
+  function setFrameAction(fr, id, param) {
+    pushUndo();
+    fr.actions = (fr.actions || []).filter((a) => a.actionId !== id);
+    if (param !== null && param !== undefined) fr.actions.push({ actionId: id, actionParam: String(param) });
+    App.player.setProject(App.project);
+    markDirty();
+    const i = frames().indexOf(fr);
+    if (i >= 0) refreshCard(i);
+    if (i === App.sel) renderInspector();
+    showStill();
+  }
+
   function edit(fn, { rerenderInspector = false } = {}) {
     pushUndo();
     const f = frames()[App.sel];
@@ -978,8 +1046,7 @@
     const bgAuto = Lib.bg(App.player.bgIndex[App.sel]);
     const bg = Lib.bg(f.backgroundId);
     const bgBtn = h('button', { class: 'picker-btn', onclick: async () => {
-      const items = Lib.list('backgrounds').map((a) => ({ id: a.id, name: a.name, thumb: { url: a.url, kind: 'bg' }, sub: sourceLabel(a) }));
-      const r = await pickerDialog({ title: tx('Фон'), items, type: 'backgrounds', selected: f.backgroundId, allowNone: true, noneLabel: tx('Авто (фон персонажа)') });
+      const r = await pickerDialog({ title: tx('Фон'), items: bgItems(), type: 'backgrounds', selected: f.backgroundId, allowNone: true, noneLabel: tx('Авто (фон персонажа)') });
       if (!r) return;
       edit((fr) => {
         if (r.value == null) delete fr.backgroundId; else fr.backgroundId = r.value;
@@ -1113,10 +1180,17 @@
     const bgFade = h('input', { class: 'input', type: 'number', min: 0, step: 100, placeholder: tx('0 — сразу'), value: f.bgFadeMs || '', onchange: (e) => edit((fr) => { const v = Math.max(0, Number(e.target.value) || 0); if (v) fr.bgFadeMs = v; else delete fr.bgFadeMs; }) });
 
     // фильтры: основной (f.effect — как на сайте) и дополнительные (f.extraEffects); плавность общая и хранится в основном
-    const effList = window.PlayerUtil.effectsOf(f);
+    // Фильтр, который продолжается сюда с прошлого кадра (галочка «Продолжать…»), показывается тем же списком;
+    // правки меняют его в кадре, откуда он идёт (и во всех кадрах, куда он продолжается)
+    const ownEff = window.PlayerUtil.effectsOf(f).length > 0;
+    const effSrc = ownEff ? App.sel : App.player.filterSource(App.sel);
+    const effInherited = !ownEff && effSrc >= 0 && effSrc !== App.sel;
+    const ef = effInherited ? frames()[effSrc] : f;
+    const effList = window.PlayerUtil.effectsOf(ef);
+    const editEff = (fn, opts) => (effInherited ? editFrameAt(effSrc, fn, opts) : edit(fn, opts));
     const effDefaults = { 'hue-rotate': 180, contrast: 150, saturate: 200, tint: 50, blur: 4, 'blur-radial': 40, 'blur-edges': 60, sharpen: 50, vignette: 60, grain: 30 };
     const PCT_TYPES = ['tint', 'blur-radial', 'blur-edges', 'sharpen', 'vignette', 'grain'];
-    const editEffects = (fn) => edit((fr) => {
+    const editEffects = (fn) => editEff((fr) => {
       const L = window.PlayerUtil.effectsOf(fr).map((e) => ({ ...e }));
       const fi = fr.effect && fr.effect.fadeInMs; const fo = fr.effect && fr.effect.fadeOutMs;
       fn(L);
@@ -1159,9 +1233,9 @@
         field(tx('К чему'), target));
     };
     const effAdd = h('button', { class: 'btn small', onclick: () => editEffects((L) => { L.push({ type: L.length ? 'contrast' : 'grayscale', amount: L.length ? 150 : 100, target: 63 }); }) }, effList.length ? tx('＋ Ещё фильтр') : tx('＋ Добавить фильтр'));
-    const eff = f.effect || {};
-    const effIn = h('input', { class: 'input', type: 'number', min: 0, step: 100, placeholder: tx('0 — сразу'), value: eff.fadeInMs || '', onchange: (e) => edit((fr) => { const v = Math.max(0, Number(e.target.value) || 0); if (v) fr.effect.fadeInMs = v; else delete fr.effect.fadeInMs; }) });
-    const effOut = h('input', { class: 'input', type: 'number', min: 0, step: 100, placeholder: tx('0 — сразу'), value: eff.fadeOutMs || '', title: tx('Когда следующий кадр уже без этих фильтров, они снимаются плавно за это время'), onchange: (e) => edit((fr) => { const v = Math.max(0, Number(e.target.value) || 0); if (v) fr.effect.fadeOutMs = v; else delete fr.effect.fadeOutMs; }) });
+    const eff = ef.effect || {};
+    const effIn = h('input', { class: 'input', type: 'number', min: 0, step: 100, placeholder: tx('0 — сразу'), value: eff.fadeInMs || '', onchange: (e) => editEff((fr) => { const v = Math.max(0, Number(e.target.value) || 0); if (v) fr.effect.fadeInMs = v; else delete fr.effect.fadeInMs; }) });
+    const effOut = h('input', { class: 'input', type: 'number', min: 0, step: 100, placeholder: tx('0 — сразу'), value: eff.fadeOutMs || '', title: tx('Когда следующий кадр уже без этих фильтров, они снимаются плавно за это время'), onchange: (e) => editEff((fr) => { const v = Math.max(0, Number(e.target.value) || 0); if (v) fr.effect.fadeOutMs = v; else delete fr.effect.fadeOutMs; }) });
 
     // действия
     const actGet = (id) => (f.actions || []).find((a) => a.actionId === id);
@@ -1216,6 +1290,19 @@
         f.fade ? h('div', { class: 'row' }, field(tx('Длительность, мс'), fadeDur), f.fade.target !== 'characters' ? field(tx('Цвет'), fadeColor) : field(tx('Кого'), fadeWho), f.fade.target !== 'characters' ? field(tx('Непрозрачность цвета, %'), fadeOpacity) : null) : null,
         f.fade ? field(tx('Плавность затемнения'), easeField(f.fade.easing, (v) => edit((fr) => { if (!fr.fade) return; if (v) fr.fade.easing = v; else delete fr.fade.easing; }))) : null,
         h('div', { class: 'row' }, field(tx('Плавная смена фона (из прошлого фона в этот), мс'), bgFade), h('div', { class: 'hint', style: { alignSelf: 'end' } }, tx('Как переход в монтаже: персонажи и окно текста остаются на месте.'))),
+        (() => {
+          // выезд персонажа из-за края (как в Ace Attorney Investigations) — своё
+          const ce = f.charEnter || {};
+          const setCE = (k, v) => edit((fr) => { const n = { ...(fr.charEnter || {}), [k]: v }; if (!n.from) delete fr.charEnter; else { if (!n.ms) n.ms = 600; fr.charEnter = n; } }, { rerenderInspector: true });
+          const fromSel = h('select', { class: 'input', onchange: (e) => setCE('from', e.target.value || undefined) }, [['', tx('Сразу на месте')], ['left', tx('Выезд слева')], ['right', tx('Выезд справа')]].map(([v, l]) => h('option', { value: v }, l)));
+          fromSel.value = ce.from || '';
+          const ms = h('input', { class: 'input', type: 'number', min: 50, step: 50, value: ce.ms || 600, onchange: (e) => setCE('ms', Math.max(50, Number(e.target.value) || 600)) });
+          const who = h('select', { class: 'input', onchange: (e) => setCE('who', e.target.value === 'all' ? 'all' : undefined) }, [['', tx('Говорящий')], ['all', tx('Все персонажи кадра')]].map(([v, l]) => h('option', { value: v }, l)));
+          who.value = ce.who === 'all' ? 'all' : '';
+          return h('div', null,
+            h('div', { class: 'row' }, field(tx('Появление персонажа'), fromSel), ce.from ? field(tx('Длительность, мс'), ms) : h('div')),
+            ce.from ? h('div', { class: 'row' }, field(tx('Кто'), who), field(tx('Плавность'), easeField(ce.easing || 'easeOutCubic', (v) => setCE('easing', v || undefined)))) : null);
+        })(),
         f.bgFadeMs ? field(tx('Плавность смены фона'), easeField(f.bgFadeEasing, (v) => edit((fr) => { if (v) fr.bgFadeEasing = v; else delete fr.bgFadeEasing; }))) : null,
         f.fade && f.fade.target !== 'characters' && f.fade.type === 'fadeOut'
           ? chk(tx('Только на этот кадр (со следующего кадра снова видно)'), f.fade.onlyThisFrame, (v) => edit((fr) => { if (v) fr.fade.onlyThisFrame = true; else delete fr.fade.onlyThisFrame; })) : null,
@@ -1225,20 +1312,26 @@
             ? tx('Затемнение держится на этом месте пары, пока не будет «Проявления» — даже если в кадрах другие персонажи (как на сайте; меняется в настройках проекта).')
             : tx('Затемнение держится, пока на этом месте тот же персонаж и нет «Проявления». Если в следующих кадрах на этом месте другой персонаж — он виден сразу.'))) : null),
       h('div', { class: 'section' }, h('h4', null, tx('Фильтр')),
+        effInherited ? h('div', { class: 'hint eff-inherited' }, tx`Фильтр продолжается с кадра ${effSrc + 1}: правки здесь меняют его там и во всех кадрах, куда он продолжается.`,
+          ' ', h('a', { href: '#', onclick: (e) => { e.preventDefault(); select(effSrc); ensureVisible(effSrc); } }, tx('Перейти к кадру'))) : null,
+        effInherited ? h('div', { class: 'row' }, h('button', { class: 'btn small', title: tx('Скопировать эти фильтры в этот кадр — дальше их можно менять только здесь'), onclick: () => edit((fr) => {
+          const src = frames()[effSrc];
+          fr.effect = JSON.parse(JSON.stringify(src.effect));
+          delete fr.effect.fadeInMs; // уже наложен — без повторного плавного наложения
+          if (src.extraEffects) fr.extraEffects = JSON.parse(JSON.stringify(src.extraEffects));
+          delete fr.effectStop;
+        }, { rerenderInspector: true }) }, tx('Сделать свой фильтр для этого кадра'))) : null,
         effList.map(effRow),
         h('div', { class: 'row' }, effAdd),
         effList.length > 1 ? h('div', { class: 'hint' }, tx('Фильтры накладываются по порядку сверху вниз.')) : null,
         effList.length ? h('div', { class: 'row' }, field(tx('Плавно наложить, мс'), effIn), field(tx('Плавно снять после, мс'), effOut)) : null,
-        effList.length ? chk(tx('Продолжать в следующих кадрах (пока в кадре нет своего фильтра или «снять»)'), !!(f.effect && f.effect.keep), (v) => edit((fr) => { if (!fr.effect) return; if (v) fr.effect.keep = true; else delete fr.effect.keep; })) : null,
+        effList.length ? chk(tx('Продолжать в следующих кадрах (пока в кадре нет своего фильтра или «снять»)'), !!(ef.effect && ef.effect.keep), (v) => editEff((fr) => { if (!fr.effect) return; if (v) fr.effect.keep = true; else delete fr.effect.keep; }, { rerenderInspector: true })) : null,
         (() => {
-          // своего фильтра нет, но он продолжается с прошлого кадра — показать откуда и дать снять
-          if (effList.length) return null;
-          const src = App.player.filterSource(App.sel);
+          // своего фильтра нет: снять продолжающийся (или вернуть, если уже снят)
+          if (ownEff) return null;
           const prevSrc = App.sel > 0 ? App.player.filterSource(App.sel - 1) : -1;
-          if (src < 0 && !f.effectStop) return null;
-          return h('div', null,
-            src >= 0 ? h('div', { class: 'hint' }, tx`Фильтр продолжается с кадра ${src + 1}.`) : null,
-            src >= 0 || f.effectStop || prevSrc >= 0 ? chk(tx('Снять фильтр с этого кадра'), !!f.effectStop, (v) => edit((fr) => { if (v) fr.effectStop = true; else delete fr.effectStop; }, { rerenderInspector: true })) : null);
+          if (!effInherited && !f.effectStop && prevSrc < 0) return null;
+          return chk(tx('Снять фильтр с этого кадра'), !!f.effectStop, (v) => edit((fr) => { if (v) fr.effectStop = true; else delete fr.effectStop; }, { rerenderInspector: true }));
         })()),
       h('div', { class: 'section' }, h('h4', null, tx('Пара персонажей')),
         h('div', { class: 'row' }, field(tx('Пара'), pairSel), h('div', { class: 'field' }, h('button', { class: 'btn small', onclick: () => (pair ? openPairEditor(pair, f) : openSettings('pairs')) }, pair ? tx('Настроить эту пару…') : tx('Настроить пары…')))),
@@ -1430,6 +1523,198 @@
     return true;
   }
 
+  // ---------- Кадры из другого проекта (вставка, «добавить сцену в конец») ----------
+  // Пары и замены имён переносятся вместе с кадрами: такая же пара уже есть — используется она, иначе добавляется копия
+  const pairSig = (p) => JSON.stringify((p.pairs || []).map((e) => [e.characterId, e.front || 0, e.offsetX || 0, e.offsetY || 0, e.size ?? 100, !!e.flip]));
+  function adoptFrames(list, src) {
+    const P = App.project;
+    const map = new Map();
+    let addedPairs = 0;
+    for (const f of list) {
+      f.id = P.nextFrameId++;
+      if (!(f.pair && f.pair.id) || !src) continue;
+      const pid = f.pair.id;
+      if (!map.has(pid)) {
+        const sp = (src.pairs || []).find((x) => x.id === pid);
+        let target = null;
+        if (!sp) target = P.pairs.some((x) => x.id === pid) ? pid : null;
+        else {
+          const same = P.pairs.find((x) => x.id === pid && pairSig(x) === pairSig(sp)) || P.pairs.find((x) => pairSig(x) === pairSig(sp));
+          if (same) target = same.id;
+          else {
+            const np = JSON.parse(JSON.stringify(sp));
+            if (P.pairs.some((x) => x.id === np.id)) np.id = uuid();
+            P.pairs.push(np); addedPairs++;
+            target = np.id;
+          }
+        }
+        map.set(pid, target);
+      }
+      const t = map.get(pid);
+      if (t) f.pair.id = t; else delete f.pair;
+    }
+    let addedAliases = 0;
+    for (const a of (src && src.aliases) || []) if (a && a.from && !P.aliases.some((x) => x.from === a.from)) { P.aliases.push({ ...a }); addedAliases++; }
+    return { addedPairs, addedAliases };
+  }
+  // буфер кадров переживает перезапуск программы и открытие другого проекта
+  function saveClip() {
+    try {
+      if (!App.clip) { localStorage.removeItem('oo.clip'); return; }
+      const t = JSON.stringify({ frames: App.clip, src: App.clipSrc || null });
+      if (t.length < 3e6) localStorage.setItem('oo.clip', t);
+    } catch (e) { /* хранилище недоступно */ }
+  }
+  function loadClip() {
+    try { const o = JSON.parse(localStorage.getItem('oo.clip') || 'null'); if (o && Array.isArray(o.frames) && o.frames.length) { App.clip = o.frames; App.clipSrc = o.src; App.clipProject = null; } } catch (e) { /* */ }
+  }
+
+  // «Добавить сцену в конец»: кадры другого файла .objection встают после последнего кадра
+  async function appendScene(file) {
+    const r = file || await window.api.project.open();
+    if (!r) return;
+    if (r.bundle) await Lib.load();
+    if (!r.text) { if (r.bundle) onLibraryChanged(); return; }
+    let p;
+    try { p = normalizeProject(decodeProject(r.text)); } catch (e) { toast(tx('Не удалось прочитать файл проекта'), 5000); return; }
+    const list = JSON.parse(JSON.stringify(p.groups[0].frames)).filter((f) => f);
+    if (!list.length) { toast(tx('В этом файле нет кадров')); return; }
+    pushUndo();
+    const A = App.project.options; const B = p.options;
+    const first = list[0];
+    first.actions = first.actions || [];
+    const fr = frames();
+    // настройки сцены (окно текста, скорость текста, звук речи, автопроигрывание) у второй сцены свои —
+    // в её первый кадр ставятся действия «дальше», если в нём таких нет
+    const used = (id) => fr.some((f) => (f.actions || []).some((a) => a.actionId === id));
+    for (const [id, key, def] of [[12, 'chatbox', '0'], [13, 'textSpeed', 35], [14, 'textBlipFrequency', 64], [15, 'autoplaySpeed', 500]]) {
+      if (first.actions.some((a) => a.actionId === id)) continue;
+      const bv = B[key] ?? def;
+      if (String(bv) !== String(A[key] ?? def) || used(id)) first.actions.push({ actionId: id, actionParam: String(bv) });
+    }
+    // фильтр с галочкой «продолжать» не переходит во вторую сцену
+    if (fr.length && App.player.filterSource(fr.length - 1) >= 0 && !window.PlayerUtil.effectsOf(first).length) first.effectStop = true;
+    const res = adoptFrames(list, p);
+    // проект был пустым (один пустой кадр) — он заменяется
+    const empty = fr.length === 1 && !fr[0].text && !fr[0].characterId && !fr[0].backgroundId;
+    const at = empty ? 0 : fr.length;
+    if (empty) fr.splice(0, 1);
+    fr.push(...list);
+    App.multi = new Set();
+    App.sel = at;
+    projectChanged();
+    ensureVisible(at);
+    toast(tx`Добавлено кадров: ${list.length} (с кадра ${at + 1})` + (res.addedPairs ? tx`, пар: ${res.addedPairs}` : '') + (res.addedAliases ? tx`, замен имён: ${res.addedAliases}` : ''), 6000);
+    checkMissing(true);
+  }
+
+  // ---------- Текст всех кадров в файл и обратно (например, для перевода) ----------
+  const TEXT_HEAD = /^===\s*(\d+)\s*[·|]\s*id\s*(\d+)\s*[·|]\s*(text|name)\b.*===\s*$/;
+  const ALIAS_HEAD = /^===\s*alias\s*[·|]\s*(.*?)\s*===\s*$/;
+  function framesToText() {
+    const P = App.project;
+    const out = [
+      tx('P.O.L. — текст кадров сцены') + ' «' + sceneTitle() + '»',
+      tx('Строки «=== … ===» не менять и не удалять: по ним текст возвращается в свои кадры. Текст под ними можно переводить; теги [#…] оставить как есть.'),
+      tx('Блоки «text» — реплики, «name» — своё имя на табличке кадра, «alias» — замена имени на табличке (после строки — новое имя).'),
+      '',
+    ];
+    frames().forEach((f, i) => {
+      const c = Lib.char(f.characterId);
+      out.push(`=== ${i + 1} · id ${f.id} · text${c ? ' · ' + c.name.replace(/=+/g, '') : ''} ===`, f.text || '', '');
+      if (f.customName) out.push(`=== ${i + 1} · id ${f.id} · name ===`, f.customName, '');
+    });
+    for (const a of P.aliases || []) if (a && a.from) out.push(`=== alias · ${a.from} ===`, a.to || '', '');
+    return out.join('\n');
+  }
+  function textToFrames(text) {
+    const lines = String(text).replace(/\r\n?/g, '\n').split('\n');
+    const blocks = [];
+    let cur = null;
+    for (const ln of lines) {
+      const m = ln.match(TEXT_HEAD); const am = !m && ln.match(ALIAS_HEAD);
+      if (m || am) { cur = m ? { n: Number(m[1]), id: Number(m[2]), kind: m[3], body: [] } : { kind: 'alias', from: am[1], body: [] }; blocks.push(cur); continue; }
+      if (cur) cur.body.push(ln);
+    }
+    const fr = frames();
+    const byId = new Map(fr.map((f) => [f.id, f]));
+    const res = { text: 0, names: 0, aliases: 0, notFound: 0, blocks: blocks.length };
+    if (!blocks.length) return res;
+    pushUndo();
+    for (const b of blocks) {
+      const body = b.body.join('\n').replace(/^\n+|\n+$/g, '');
+      if (b.kind === 'alias') {
+        const a = (App.project.aliases || []).find((x) => x.from === b.from);
+        if (a) { if (a.to !== body) { a.to = body; res.aliases++; } } else res.notFound++;
+        continue;
+      }
+      const f = byId.get(b.id) || null;
+      if (!f) { res.notFound++; continue; }
+      if (b.kind === 'text') { if ((f.text || '') !== body) { f.text = body; res.text++; } }
+      else if ((f.customName || '') !== body) { if (body) f.customName = body; else delete f.customName; res.names++; }
+    }
+    projectChanged();
+    return res;
+  }
+  async function exportFramesText() {
+    const r = await window.api.file.saveText({ text: framesToText(), name: sceneTitle() + ' — ' + tx('текст'), title: tx('Текст кадров в файл'), filterName: tx('Текст') });
+    if (r) toast(tx('Сохранено: ') + r.name, 5000);
+  }
+  async function importFramesText() {
+    const r = await window.api.file.openText({ title: tx('Текст кадров из файла'), exts: ['txt', 'md'] });
+    if (!r) return;
+    const res = textToFrames(r.text);
+    if (!res.blocks) { toast(tx('В файле нет блоков «=== … ===» — это не файл текста кадров'), 6000); return; }
+    toast(tx`Изменено реплик: ${res.text}, имён: ${res.names + res.aliases}` + (res.notFound ? tx`; не найдено кадров: ${res.notFound}` : '') + tx('. Отмена — Ctrl+Z.'), 7000);
+  }
+
+  // ---------- Кадр в картинку (PNG): ровно то, что видно в конце кадра ----------
+  async function framePng(idx = App.sel) {
+    const field = (label, ctl) => h('div', { class: 'field' }, h('label', null, label), ctl);
+    const ar = aspectOf(App.project.options);
+    const sizes = [[720, '720p'], [1080, '1080p'], [1440, '1440p'], [2160, '4K']];
+    const sizeSel = h('select', { class: 'input' }, sizes.map(([v, l]) => h('option', { value: v }, `${l} (${Math.round(v * ar)}×${v})`)));
+    sizeSel.value = localStorage.getItem('oo.pngH') || '1080';
+    const withBox = h('input', { type: 'checkbox', checked: true });
+    const toLib = h('input', { type: 'checkbox' });
+    const ok = await confirmDialog(h('div', null,
+      h('div', null, tx`Кадр ${idx + 1} — картинка того, что на экране в конце кадра (текст показан целиком).`),
+      field(tx('Размер'), sizeSel),
+      h('label', { class: 'chk' }, withBox, tx('С окном текста')),
+      h('label', { class: 'chk' }, toLib, tx('Добавить в библиотеку как фон (например, чтобы наложить ещё одно окно текста)'))), { ok: tx('Сохранить PNG'), cancel: tx('Отмена') });
+    if (!ok) return;
+    localStorage.setItem('oo.pngH', sizeSel.value);
+    try {
+      const data = await renderFramePng(idx, { H: Number(sizeSel.value), withBox: withBox.checked });
+      const name = sceneTitle() + ' — ' + tx('кадр') + ' ' + (idx + 1);
+      if (toLib.checked) {
+        const rel = await window.api.lib.importBuffer(data.buffer, name + '.png');
+        const id = await window.api.lib.newId();
+        await Lib.upsert('backgrounds', { id, name, url: rel, deskUrl: null, isWide: false, source: 'custom' });
+        toast(tx`Фон «${name}» добавлен в библиотеку`, 5000);
+      }
+      const r = await window.api.file.saveBytes({ data: data.buffer, name, ext: 'png', title: tx('Кадр в картинку'), filterName: 'PNG', dir: 'pictures' });
+      if (r) toast(tx('Сохранено: ') + r.name, 5000);
+    } catch (e) {
+      toast(tx('Не получилось: ') + e.message, 6000);
+    }
+  }
+  async function renderFramePng(idx, { H = 1080, withBox = true } = {}) {
+    const W = Math.round(H * aspectOf(App.project.options));
+    const cv = document.createElement('canvas');
+    const pl = new window.Player(cv, App.audio);
+    try {
+      pl.setSize(W, H);
+      pl.setProject(App.project);
+      await pl.showStill(idx);
+      if (!withBox) pl.state.box.visible = false;
+      pl.draw(pl.now() + 60000); // анимации появления уже закончились
+      const blob = await new Promise((res) => cv.toBlob(res, 'image/png'));
+      return new Uint8Array(await blob.arrayBuffer());
+    } finally { pl.destroy(); }
+  }
+
+  const LOCAL_ID_MIN = 900000001;
   function missingSummary() {
     const ids = { characters: new Set(), backgrounds: new Set(), music: new Set(), sounds: new Set(), evidence: new Set(), popups: new Set() };
     let notDownloaded = 0;
@@ -1461,7 +1746,10 @@
     for (const f of frames()) for (const a of f.actions || []) if (a.actionId === 12 && a.actionParam && !/^[0-4]$/.test(String(a.actionParam))) boxIds.add(String(a.actionParam));
     missing.textboxes = [...boxIds].filter((id) => !Lib.textbox(id));
     const total = Object.values(missing).reduce((s, l) => s + l.length, 0);
-    return { missing, total, notDownloaded };
+    // ресурсы, добавленные в программу вручную (номера от 900000001), есть только в библиотеке того устройства,
+    // где их добавили: с objection.lol их не скачать
+    const localOnly = Object.entries(missing).filter(([t]) => t !== 'textboxes').reduce((n, [, l]) => n + l.filter((id) => Number(id) >= LOCAL_ID_MIN).length, 0);
+    return { missing, total, notDownloaded, localOnly };
   }
 
   async function checkMissing(afterOpen = false) {
@@ -1476,7 +1764,12 @@
     if (s.missing.evidence.length) parts.push(tx`улик: ${s.missing.evidence.length}`);
     if (s.missing.popups.length) parts.push(tx`картинок: ${s.missing.popups.length}`);
     if (s.notDownloaded) parts.push(tx`не до конца скачанных ресурсов: ${s.notDownloaded}`);
-    const ok = await confirmDialog(tx`В библиотеке не хватает ресурсов этого проекта (${parts.join(', ')}).\n\nСкачать их с objection.lol? Нужен интернет. После этого проект будет открываться без интернета.`, { ok: tx('Скачать'), cancel: tx('Позже') });
+    const localNote = s.localOnly ? '\n\n' + tx`Из них ${s.localOnly} добавлены в программу вручную на другом устройстве — на objection.lol их нет, скачать их нельзя. Перенос вместе с ними: на том устройстве «Файл → 📦 Сохранить с ресурсами (ZIP)», затем открыть этот ZIP здесь («Файл → Открыть…»). Обычный файл .objection хранит только номера ресурсов, без самих картинок и звуков.` : '';
+    if (s.localOnly && s.localOnly >= s.total && !s.notDownloaded) {
+      await confirmDialog(tx`В библиотеке не хватает ресурсов этого проекта (${parts.join(', ')}).` + localNote, { ok: tx('Понятно'), cancel: null });
+      return;
+    }
+    const ok = await confirmDialog(tx`В библиотеке не хватает ресурсов этого проекта (${parts.join(', ')}).\n\nСкачать их с objection.lol? Нужен интернет. После этого проект будет открываться без интернета.` + localNote, { ok: tx('Скачать'), cancel: tx('Позже') });
     if (!ok) return;
     try {
       const folder = (App.fileName || '').replace(/\.[^.]+$/, '').trim() || tx('Проект');
@@ -1622,6 +1915,9 @@
       if (pp && pp.blend && pp.blend !== 'source-over') add(i, tx`${at(i)}: режим наложения картинки «${pp.name}» — на сайте его нет`);
       if (f.fade && f.fade.opacity != null && f.fade.opacity < 100) add(i, tx`${at(i)}: полупрозрачное затемнение — на сайте цвет будет непрозрачным`);
       if (f.bgFadeMs) add(i, tx`${at(i)}: плавная смена фона — на сайте фон сменится сразу`);
+      if (f.charEnter && f.charEnter.from) add(i, tx`${at(i)}: выезд персонажа из-за края — на сайте персонаж появится сразу`);
+      { const pp = f.pair && (App.project.pairs || []).find((x) => x.id === f.pair.id); if (pp && (pp.pairs || []).some((e) => e.flip)) add(i, tx`${at(i)}: отражение участника пары — на сайте его нет (только «Отразить» в кадре)`); }
+      if (f.backgroundId === 'speedlines') add(i, tx`${at(i)}: фон «Линии скорости» — на сайте это только поза персонажа «на весь экран»`);
       if (f.effect && f.effect.keep) add(i, tx`${at(i)}: фильтр «продолжать в следующих кадрах» — на сайте он будет только в этом кадре`);
       if (f.fade && f.fade.easing) add(i, tx`${at(i)}: плавность затемнения — на сайте затемнение равномерное`);
       if (window.PlayerUtil.effectsOf(f).some((e) => window.PlayerUtil.normTarget(e.target) & window.PlayerUtil.TEXTBOX_BIT)) add(i, tx`${at(i)}: фильтр на окне текста — на сайте его нет`);
@@ -2035,7 +2331,9 @@
           slider(e, 'offsetX', tx('Сдвиг X, %'), -100, 100, 0.5, 0),
           slider(e, 'offsetY', tx('Сдвиг Y, %'), -100, 100, 0.5, 0),
           slider(e, 'size', tx('Размер, %'), 10, 300, 1, 100),
-          slider(e, 'front', tx('Слой'), -10, 10, 1, 0)));
+          slider(e, 'front', tx('Слой'), -10, 10, 1, 0),
+          // своё (на сайте у участника пары отражения нет — только в кадре): отражён во всех кадрах с этой парой
+          h('div', { class: 'slider-row' }, h('label', null, ''), h('label', { class: 'chk' }, h('input', { type: 'checkbox', checked: !!e.flip, onchange: (ev) => { if (ev.target.checked) e.flip = true; else delete e.flip; changed(); } }), tx('Отразить (во всех кадрах с этой парой)')))));
       });
       const lim = window.PlayerUtil.pairLimit(App.project);
       if (pair.pairs.length >= lim) list.append(h('div', { class: 'note' }, tx`В паре может быть не больше ${lim} персонажей${lim === 5 ? tx(' (включена совместимость с objection.lol)') : ''}.`));
@@ -2229,6 +2527,10 @@
       if (act === 'save') doSave(false);
       if (act === 'saveas') doSave(true);
       if (act === 'bundle') exportBundle();
+      if (act === 'append') appendScene();
+      if (act === 'textout') exportFramesText();
+      if (act === 'textin') importFramesText();
+      if (act === 'png') framePng();
       if (act === 'download') checkMissing(false);
       if (act === 'libdir') openLibraryDirDialog();
       if (act === 'uifont') openFrameFontDialog();
@@ -2744,6 +3046,7 @@
     try { App.version = await window.api.version(); $('appVersion').textContent = 'Release ' + App.version + (window.api.arch === 'ia32' ? tx(' · 32 бит') : ''); } catch (e) { /* */ }
     App.audio = new AudioEngine();
     App.player = new window.Player($('screen'), App.audio);
+    loadClip();
     bindUi();
     if (window.api.setLang) window.api.setLang(window.OO_LANG).catch(() => {});
     if ($('btnLang')) { $('btnLang').textContent = window.OO_LANG === 'en' ? '🌐 RU' : '🌐 EN'; $('btnLang').title = window.OO_LANG === 'en' ? 'Русский язык интерфейса (Russian)' : 'English interface (английский)'; $('btnLang').onclick = () => switchLanguage(); }

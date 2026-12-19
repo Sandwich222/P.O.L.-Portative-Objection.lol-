@@ -84,6 +84,12 @@ window.api = {
     mine: (folder) => invoke('dl:mine', folder),
     onProgress: (cb) => onSend('progress', (p) => cb(clone(p))),
   },
+  // произвольные файлы: текст кадров, картинка кадра
+  file: {
+    saveText: (o) => invoke('file:saveText', o),
+    saveBytes: (o) => invoke('file:saveBytes', o),
+    openText: (o) => invoke('file:openText', o),
+  },
   project: {
     open: () => invoke('project:open'),
     readPath: (p) => invoke('project:readPath', p),
